@@ -609,10 +609,12 @@ void add_kitp_sink_rhs(FArrayBox &rhs, const FArrayBox &state,
     }
 }
 
-void apply_kitp_sink_decay(LevelData<FArrayBox> &state, double time,
-                           double dt, double dx,
-                           const std::array<double, CH_SPACEDIM> &center,
-                           const SimulationConfig &config)
+template <class eos_t>
+void apply_kitp_sink_decay(
+    LevelData<FArrayBox> &state, double time, double dt, double dx,
+    const std::array<double, CH_SPACEDIM> &center,
+    const SimulationConfig &config, const eos_t &eos,
+    const GRHD::AtmosphereOptions &atmosphere)
 {
     if (config.sink_rate == 0.0 || config.sink_size <= 0.0)
         return;
@@ -620,6 +622,10 @@ void apply_kitp_sink_decay(LevelData<FArrayBox> &state, double time,
     const BinaryState binary = make_binary_state(config, time);
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
     DataIterator dit = grids.dataIterator();
+    const double atmosphere_D = atmosphere.rho_floor;
+    const double atmosphere_tau =
+        atmosphere.pressure_floor / (eos.adiabatic_index() - 1.0);
+
     for (dit.begin(); dit.ok(); ++dit)
     {
         BoxIterator bit(grids[dit]);
@@ -652,11 +658,13 @@ void apply_kitp_sink_decay(LevelData<FArrayBox> &state, double time,
                 continue;
 
             const double decay = std::exp(-rate * dt);
-            state[dit](iv, c_GRHD_D) *= decay;
-            state[dit](iv, c_GRHD_tau) *= decay;
+            state[dit](iv, c_GRHD_D) =
+                atmosphere_D + decay * (conserved.D - atmosphere_D);
+            state[dit](iv, c_GRHD_tau) =
+                atmosphere_tau + decay * (conserved.tau - atmosphere_tau);
             FOR(dir)
             {
-                state[dit](iv, c_GRHD_S1 + dir) *= decay;
+                state[dit](iv, c_GRHD_S1 + dir) = decay * conserved.S_L[dir];
             }
         }
     }
@@ -849,6 +857,10 @@ void advance_kitp_ssprk2(level_operator_t &level_operator,
                          const SimulationConfig &config, const eos_t &eos,
                          const GRHD::AtmosphereOptions &atmosphere)
 {
+    apply_kitp_sink_decay(state, time, 0.5 * dt, dx, center, config, eos,
+                          atmosphere);
+    level_operator.recover_primitives(state, time);
+
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
     LevelData<FArrayBox> old_state(grids, NUM_VARS, state.ghostVect());
     LevelData<FArrayBox> stage_state(grids, NUM_VARS, state.ghostVect());
@@ -871,7 +883,8 @@ void advance_kitp_ssprk2(level_operator_t &level_operator,
                                              stage_state[dit], rhs_stage[dit],
                                              grids[dit], dt);
     }
-    apply_kitp_sink_decay(state, time + 0.5 * dt, dt, dx, center, config);
+    apply_kitp_sink_decay(state, time + dt, 0.5 * dt, dx, center, config, eos,
+                          atmosphere);
     level_operator.recover_primitives(state, time + dt);
 }
 
@@ -1711,6 +1724,8 @@ int main(int argc, char *argv[])
 
         Tensor<1, double> inverse_dx_U;
         FOR(dir) { inverse_dx_U[dir] = 1.0 / dx; }
+        if (config.num_z_cells == 1)
+            inverse_dx_U[2] = 0.0;
 
         GRHD::TimeDependentFixedBGLevelDataFiniteVolumeOperator<
             IdealGasEOS, BinaryPNFactory>

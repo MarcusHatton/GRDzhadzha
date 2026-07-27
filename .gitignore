@@ -25,6 +25,10 @@ time.table.*
 *.log
 ipo_out.optrpt
 
+# Local generated run artifacts
+/output/
+*.orig
+
 Examples/*/output*/
 Tests/*/output*/
 
