@@ -326,6 +326,37 @@ That NR path therefore needs a dedicated correction/test before claiming
 complete time-dependent GRHD coupling. It is not used by this driver and
 has not been changed as part of the minidisk initial-data addition.
 
+### Continuations to Ten Total Orbits
+
+The 2026-11-18 continuations resume the existing `160x160x1`, `2.5a` planar
+run at two orbits and the `96x96x25`, `2a` stratified run at one orbit. They
+target ten **total** orbits, retaining the frozen executables, inviscid
+physics, sinks, output cadences (0.01/0.02 orbit), and 0.1-orbit checkpoints.
+The original runs reached their targets but failed numerical validation;
+these continuations are explicitly diagnostic, not validated production runs.
+
+`continue_minidisks.slurm` launches `continue_minidisks.py` with a prepared
+bundle containing `continuation.json`, a copied `restart_seed.bin`, the frozen
+executable/source/helpers, and original initial-data references. Checksums
+and checkpoint completeness are checked before evolution. Requeues select
+the newest compatible checkpoint in that bundle. A nonblocking lock prevents
+two jobs from evolving the same bundle simultaneously. Use `--check-only`
+on the Python launcher for a preflight without running the simulation.
+
+Each attempt records the exact command, restart origin, known parent issues,
+and separate simulation/validation/plot statuses in `completion.json`.
+`evolution_complete.txt` means the target time was reached, not that numerical
+validation passed. Final figures and time-resolved density data are retained;
+the validators and inherited recovery counters are not relaxed or reset.
+
+Submitted jobs 21091097 (2D) and 21091099 (3D) use 16 MPI ranks and 8 GB each,
+with 6-hour/48-hour caps. Their bundles are under `output/`:
+`minidisks_2d_160x160_resume_to_10orbits_20261119T021541Z` and
+`minidisks_3d_96x96x25_resume_to_10orbits_20261119T021541Z`.
+The measured parent evolution times, 43m20s for two planar orbits and
+3h26m08s for 0.99 stratified orbits, predict about 2.9h/31.2h remaining.
+These estimates exclude queue delay and assume comparable hardware/timesteps.
+
 ### Stratified 3D Minidisks
 
 For `--initial-data minidisks --num-z-cells N` with `N > 1`, the disk and
