@@ -1,0 +1,517 @@
+Single-level CPU GRHD / GRTeclyn adapter
+======================================
+
+This is a downstream example, not a modification of the GRTeclyn checkout.
+It combines GRTeclyn's CCZ4 and moving-puncture-gauge evolution with the
+existing GRDzhadzha ideal-gas recovery, MUSCL reconstruction and HLLE solver.
+The original test suite uses periodic domains. A second benchmark now tests
+spherical accretion on a single Schwarzschild black hole; a third initializes
+a rotating torus around that hole.
+
+Dependencies used for development
+--------------------------------
+GRTeclyn: ed2e9a9d (local /scratch/mjhatto/GRTeclyn checkout).
+AMReX: release 26.11, commit 72d668eb80d1737e4550a5abf2fca5fcbc8ba637.
+C++20 compiler; serial CPU build initially (USE_MPI=FALSE).
+No Chombo library is linked. The existing cluster compiler environment can
+be used, but its name does not make this a GRChombo evolution.
+
+Build from this directory in a compute allocation:
+  make -j1 USE_MPI=FALSE GRTECLYN_HOME=/path/to/GRTeclyn AMREX_HOME=/path/to/amrex
+
+The defaults locate the existing GRTeclyn checkout and the AMReX source
+download in this repository's output/build_dependencies/amrex-26.11.
+Neither dependency is vendored into the new source example.
+
+Run the bounded regression suite from the repository root:
+  export TECLYN_OUTPUT=/scratch/mjhatto/GRTeclyn/output
+  python3 Examples/GRHDTeclyn/validate_port.py \
+    Examples/GRHDTeclyn/GRHDTeclyn3d.gnu.ex "$TECLYN_OUTPUT/validation/teclyn_validation_NEW"
+
+The output directory must be new. Logs, parameters, native AMReX checkpoints
+and plotfiles, hydro.csv diagnostics and a final results.json live there.
+The tests set one CPU thread and run sequentially. MPI is not covered by
+this initial suite. No Slurm submission is performed by the test script.
+
+GRTeclyn run output was relocated to /scratch/mjhatto/GRTeclyn/output on
+2026-11-18. Source code and required build dependencies remain in GRDzhadzha.
+The parameter files now default to subdirectories of that output root;
+validation scripts still accept an explicit destination. Historical parameter
+records and logs retain their original paths as provenance. Use the new path
+when restarting or plotting. The relocation manifest is in
+/scratch/mjhatto/GRDzhadzha/output/maintenance/20261118/moves.tsv.
+
+Evolution and interfaces
+------------------------
+HydroKernels.hpp reads gamma_ij=h_ij/chi and
+K_ij=(A_ij+h_ij K/3)/chi from GRTeclyn state arrays.
+Five fluid components evolve as sqrt(det(gamma))*(D,S_i,tau).
+Reconstructed primitive states use one common face metric in the existing
+HLLE solver. Fluxes include sqrt(det(gamma_face)). The cell sources contain
+lapse, shift and spatial-metric gradients and alpha*S^ij*K_ij.
+Because U and its flux are densitized, no separate -U*dlog(sqrt(gamma))/dt
+or expanded spatial-volume-gradient source is added.
+
+FluidMath.hpp provides an opt-in, namespace-local scalar tensor for these
+same kernels, avoiding GRTeclyn's Tensor namespace / Chombo Tensor template
+name collision. Without GRHD_PORTABLE_TENSORS, existing Chombo types and
+function signatures remain the default. No recovery or Riemann algorithm
+has been forked or changed by this port.
+
+HydroMatter.hpp implements GRTeclyn's matter interface. Physical stress
+energy is distinct from Einstein sources, which are multiplied by 8*pi*G.
+HydroLevel evolves metric and fluid in the same GRTeclyn RK4 stages and
+refreshes primitive caches before each RHS evaluation and after updates.
+Only metric components receive Kreiss-Oliger dissipation. The timestep is
+bounded by both the configured metric step and the summed hydro wave speeds.
+Primitive recovery failure aborts, rather than silently replacing a cell.
+Floor resets and gross added/removed rest mass are recorded explicitly.
+
+Checkpoint metadata checks the fluid, CCZ4 and gauge parameters in addition
+to AMReX's native state serialization. Floor counters survive restarts;
+time targets and output locations can change. These are not compatible
+with the old Chombo or analytic-driver checkpoint formats.
+
+Tests
+-----
+Kernel checks: tensor inverse; primitive/conserved round trip in a curved
+metric; equal-state HLLE flux; densitized recovery; metric source signs;
+physical versus 8*pi*G-weighted Einstein stress-energy.
+
+FLRW: a homogeneous, self-gravitating expanding ideal-gas spacetime. This
+uses the actual CCZ4 RHS, not a prescribed metric. An independent Friedmann
+ODE integration checks chi, K, density and pressure. Rest mass and the
+Hamiltonian constraint test changing-volume handling and matter coupling.
+
+Other tests: restart versus uninterrupted FLRW full-state comparison; incompatible
+restart rejection; explicit unsupported-AMR/boundary rejection; uniform
+fluid; periodic smooth-contact convergence; full-state box-decomposition comparison;
+periodic relativistic shock smoke test. Shock propagation accuracy needs
+a separate exact-solution/convergence test beyond this smoke test.
+
+Verified results (2026-11-18)
+-----------------------------
+All 13 serial regression cases passed. Machine-readable results and logs:
+  $TECLYN_OUTPUT/validation/grhd_teclyn_validation_20261118_d/results.json
+  $TECLYN_OUTPUT/logs/grhd_teclyn_build.log
+
+The FLRW test evolved to t=0.1, with maximum final relative error 2.48e-13
+against the independent Friedmann solution. Its final maximum absolute
+Hamiltonian constraint was 1.57e-14. Rest-mass drift was zero at the
+recorded precision. Restart and box-decomposition full-state comparisons
+both passed (restart maximum absolute difference: zero).
+
+Doubling the contact resolution reduced L1 density error by 3.3643.
+The largest recorded relative rest-mass drift across evolution tests was
+3.97e-14. All successful evolutions had zero failed recoveries, floor resets,
+added mass and removed mass. Unsupported configurations and changed-EOS
+restarts failed with their intended diagnostic messages.
+
+The existing Chombo-backed Tests/GRHDFixedBGTest was also rebuilt and passed,
+checking the default (non-portable-tensor) shared-kernel path. Its build and
+test logs are $TECLYN_OUTPUT/logs/grhd_teclyn_legacy_build.log and
+$TECLYN_OUTPUT/logs/grhd_teclyn_legacy_test.log. Tracked GRTeclyn source remains unchanged.
+
+Scope and limitations
+---------------------
+This is an initial integration/validation example, NOT a production binary
+accretion solver. amr.max_level must be zero. GPU builds and metric derivative
+orders other than four are rejected. Nonperiodic boundaries are supported
+only for the controlled Michel and single-hole torus tests described below.
+Multiple boxes on the same level are supported. Conservative coarse/fine
+transfer and refluxing are not implemented. Native RK4 is not SSP; passing
+these small tests does not establish robustness for strong shocks/vacuum.
+Metric positivity/algebraic enforcement follows GRTeclyn's implementation.
+Hydro mass diagnostics audit hydro resets, not every metric projection.
+
+There is no binary, production horizon treatment, viscosity or imposed
+locally-isothermal cooling in these tests. They use adiabatic ideal-gas GRHD.
+No previous minidisk, KITP or GRChombo run is changed or restarted by this
+example. General open metric/hydro boundary separation and validated
+single-BH interior treatment are still needed before a binary-disk test. GPU support
+and multi-level conservative AMR remain separate later milestones.
+
+Controlled single-BH benchmark
+-----------------------------
+params_michel.txt initializes Michel transonic accretion in horizon-penetrating
+Cartesian Kerr-Schild coordinates, with M=1, gamma=4/3, sonic radius 8M and
+sonic density 1e-8. MichelData.hpp uses the same mass-flux and Bernoulli
+invariants as the older Michel tests, but solves the transonic branches
+without a sampled sign scan and uses a velocity transformation regular at
+the horizon. Unit tests check both invariants across r=2M and the sonic point,
+the velocity normalization, the ADM stationary metric relation and Gamma^i.
+
+Run from the repository root:
+  export TECLYN_OUTPUT=/scratch/mjhatto/GRTeclyn/output
+  python3 Examples/GRHDTeclyn/validate_michel.py \
+    Examples/GRHDTeclyn/GRHDTeclyn3d.gnu.ex "$TECLYN_OUTPUT/teclyn_michel_NEW"
+  MPLCONFIGDIR=/tmp/matplotlib-grhd python3 Examples/GRHDTeclyn/plot_michel.py \
+    "$TECLYN_OUTPUT/teclyn_michel_NEW/fixed48"
+  MPLCONFIGDIR=/tmp/matplotlib-grhd python3 Examples/GRHDTeclyn/plot_michel.py \
+    "$TECLYN_OUTPUT/teclyn_michel_NEW/evolved48" --evolved
+
+The physical domain is a 16M cube, with the BH at its midpoint. Physical
+ghost cells have exact analytic reservoir data. AMReX first-order extrapolation
+is only a placeholder before the analytic fill; Sommerfeld boundaries are
+explicitly rejected so they cannot overwrite the conservative fluid RHS.
+Cells with r<1M are held at their initial analytic state. The singular metric
+is extended below r=0.5M only within this held region. There is no exponential
+sink term, but this prescribed inner region IS a numerical boundary, not a
+demonstration of naturally resolved accretion or proven causal excision.
+
+Fixed-metric runs use G_Newton=0 and evolve full adiabatic GRHD on the analytic
+metric. Evolved runs use CCZ4 with G_Newton=1 and stress-energy backreaction,
+but hold the lapse and shift in their initial Kerr-Schild gauge. Metric
+dissipation excludes these fixed gauge fields. The initial spatial metric is
+vacuum Schwarzschild plus dilute test-fluid data, not a newly constraint-solved
+matter/BH initial slice. The initial matter constraint residual is small but
+nonzero. The metric is evolved outside the held region; these short runs do
+not validate the inner boundary against outgoing gauge/constraint modes.
+
+michel.csv contains exterior density and chi errors (3M <= r <= 6M), the
+exterior Hamiltonian residual, active-cell rest mass, outward outer-boundary
+mass flux, flux INTO the held region, and a shell-averaged accretion rate near
+r=4M. The first two fluxes use the same numerical face flux as the evolution.
+max_outward_transport is the positive part of radial coordinate transport
+outside r=2M. The budget check uses trapezoidal time integration of the logged
+fluxes, not an exact RK-stage flux register. The general hydro.csv full-domain
+constraint maximum includes the artificial interior and is NOT the relevant
+black-hole accuracy measure.
+
+slice_*.csv contains actual numerical and reference density, coordinate
+transport velocity and chi on the cell plane just above z=0, with its z
+coordinate recorded. michel_final.png shows density, its error, the radial
+profile and mass fluxes. The r=2M circle is the initial Schwarzschild radius,
+not a measured apparent horizon. Data inside the held region are masked.
+Native plotfiles and restart checkpoints are also written. Changing the
+inner radius or other model parameters invalidates a restart.
+
+Single-BH results (2026-11-18)
+-----------------------------
+Output: /scratch/mjhatto/GRTeclyn/output/grhd_teclyn_michel_20261118_a/
+Summary: results.json; figures: fixed48/michel_final.png and
+evolved48/michel_final.png. All runs reached t=1M. These are short accuracy
+tests, not long-term stability or disk-formation tests.
+
+                         fixed32    fixed48    evolved32   evolved48
+Exterior density L1      0.1230%    0.05163%    0.1204%     0.05110%
+Accretion error at 4M     0.05726%   0.02663%    0.05728%    0.02663%
+Exterior max |Ham|       3.008e-3   8.101e-4    4.067e-3    8.092e-4
+Mean relative chi error  0          0           1.749e-5    3.360e-6
+Elapsed seconds          34.83      167.31      49.37       220.45
+
+For the evolved metric, increasing 32^3 to 48^3 reduced density error by
+2.36, chi error by 5.21, and exterior Hamiltonian error by 5.03. All evolutions
+had zero recovery failures/floor resets and no positive radial coordinate
+transport outside r=2M. The numerical flux into the held interior remains
+less accurate than the rate at 4M (about 1.25% low in evolved48), which is
+one reason not to claim a production horizon treatment from these tests.
+
+The fixed32 restart matched the uninterrupted full state exactly. Changed
+inner-radius restarts and Sommerfeld boundary settings were rejected with
+the intended messages. The new model/metric kernel checks and all 13 original
+port regressions also passed ($TECLYN_OUTPUT/validation/grhd_teclyn_michel_regression_a/).
+The evolved48 case was added after the first six-case batch, then executed
+and checked separately with its measurements merged into results.json.
+validate_michel.py now includes all seven cases in one reproducible suite.
+
+The trapezoidal mass-budget residual, normalized by analytic accreted mass,
+was 1.00e-5 for evolved32 and 1.54e-6 for evolved48. This checks conservation
+outside the held cells, without confusing absorption into that prescribed
+region with floor removal. No existing production simulation was changed.
+
+Rotating single-hole disk
+-------------------------
+params_torus.txt adds a three-dimensional, constant-specific-angular-momentum
+torus on the same Schwarzschild Kerr-Schild initial metric. It is NOT a
+binary KITP/minidisks simulation. SchwarzschildData.hpp now holds the common
+metric initializer, shared with MichelData.hpp without changing its formulae.
+The torus specializes the potential-based construction in the existing
+Source/Matter/GRHD/FixedBGTorus.hpp without importing Chombo grid dependencies.
+
+Default torus inner radius: 5M; pressure maximum: 8M; gamma=4/3;
+peak rest density: 1e-8; constant ell=sqrt(M*r_peak)/(1-2M/r_peak).
+The equilibrium potential is W=log(-u_t), with
+  W = 0.5 log[(1-2M/r)/(1-ell^2*(1-2M/r)/R^2)],
+where R is cylindrical radius and r is spherical radius. The initial
+enthalpy is exp(W_inner-W), and p=K*rho^gamma fixes its density profile.
+The allowed outer lobe is selected explicitly, and parameter combinations
+without a closed torus or with a torus intersecting the boundary are rejected.
+
+A dilute atmosphere (rho=1e-13, p=1e-15) is added smoothly; velocity blends
+into Eulerian-rest atmosphere near the vanishing-density surface. Thus the
+gas-plus-atmosphere initial state is only approximately in equilibrium, even
+before discretization. Circular disk velocity includes the shift/lapse
+conversion, rather than interpreting coordinate orbital velocity as Eulerian
+velocity. After initialization there is no pressure reset, viscosity, cooling,
+or forcing of the torus profile. The conservative GRHD system evolves it.
+
+The box is 32M x 32M x 16M, with isotropic spacing on 48x48x24 (or 64x64x32)
+cells. The same analytic metric/atmosphere boundary and held r<1M interior
+limitations apply as in the Michel tests. Lapse/shift are fixed; the other
+CCZ4 fields evolve with matter sources in the evolved-metric cases. No new
+constraint-solved matter initial slice or production excision is claimed.
+
+torus.csv records active rest mass, axial angular momentum, density departure,
+boundary mass fluxes, and the Hamiltonian residual in the initial dense disk.
+Morphology measures subtract the rest-atmosphere contribution to densitized
+D, exclude r<3M, and then measure mean cylindrical radius, R90, and RMS height.
+This excess mass is a morphology weight, not a separately conserved tracer.
+hydro.csv continues to audit floor resets and gross injected/removed mass.
+
+  python3 Examples/GRHDTeclyn/validate_torus.py \
+    Examples/GRHDTeclyn/GRHDTeclyn3d.gnu.ex "$TECLYN_OUTPUT/torus_NEW"
+  MPLCONFIGDIR=/tmp/matplotlib-grhd python3 Examples/GRHDTeclyn/plot_torus.py \
+    "$TECLYN_OUTPUT/torus_NEW/evolved64"
+
+The bounded serial suite compares fixed/evolving spacetime to t=1M, tests
+48x48x24 versus 64x64x32, checks full-state restart equivalence and changed
+torus parameter rejection, and rejects invalid torus surfaces and unresolved
+interiors. The default parameter file also stops at t=1M. The optional
+--extend-to 5 requests a longer coarse evolved continuation, which currently
+FAILS near t=1.9M and must not be reported as a passing regression. Failed
+subprocess exits are retained in results.json before the validator raises.
+The orbital period at r_peak is 142.17M: t=1M is only 0.00703 orbits, not an
+orbital stability validation. Native plotfiles/checkpoints and actual xy/xz
+slice CSVs are saved. The slices are the cell planes just above the centre;
+their offsets are recorded and labelled. The hatched region is the held
+interior, and the cyan circle is the initial r=2M surface, not a measured AH.
+
+Rotating-torus results (2026-11-18)
+---------------------------------
+Output: $TECLYN_OUTPUT/grhd_torus_20261118_a/
+Figures: evolved64/torus_density.png and evolved64/torus_diagnostics.png.
+The original 13 port regressions, including the new torus equilibrium,
+velocity-conversion and recovery kernel checks, passed in
+$TECLYN_OUTPUT/validation/grhd_torus_regression_20261118_a/.
+
+At t=1M the evolved 48x48x24 / 64x64x32 tests gave:
+  Density relative L1:              1.220% / 0.684%
+  Axial angular momentum drift:   -0.0254% / -0.0117%
+  R90 fractional change:           0.0126% / 0.00681%
+  RMS height fractional change:     0.783% / 0.364%
+  Dense-disk maximum |Hamiltonian|: 2.20e-4 / 7.00e-5
+  Serial elapsed seconds:            46.2 / 135.3
+All completed short evolutions had zero failed recoveries or fluid floor
+resets. The coarse restart reproduced the entire stored final state exactly;
+changing the torus peak radius was rejected. Fixed/evolved disk evolution
+agreed closely over this short interval.
+
+The longer coarse evolved run aborted after t=1.9M with a nonpositive spatial
+metric. Restarting its checkpoint reproduced the failure in cell (23,23,10),
+at r=sqrt(11)/3 M = 1.106M, immediately outside the held r<1M region and
+inside the initial horizon. Halving the metric timestep from t=1M failed
+at the same location and essentially the same time; this is not cured by
+that timestep change. The metric error now reports cell indices and metric
+components rather than only a generic exception. No invalid metric is
+silently repaired by the new code. The location points to the existing
+inner-boundary/fixed-gauge metric treatment, not the torus at r~8M, but does
+not identify a unique cause. Robust black-hole interior evolution remains
+a blocker for long evolved-spacetime torus and binary KITP/minidisk runs.
+Failure logs, checkpoints, command.json records and followup_results.json
+are retained alongside successful results.
+
+The 64x64x32 evolved run DID continue successfully to t=5M (0.03517 orbits),
+in 516 seconds after the 135-second t=1M startup. Over t=0..5M its R90 changed
+by +0.03697%, RMS height by +1.605%, axial angular momentum by -0.04999%,
+and active rest mass by +0.003783%. Density relative L1 was 2.694%, and the
+final dense-disk Hamiltonian maximum was 8.04e-5. All diagnostics remained
+finite; there were no hydro floor resets/recovery failures. The integrated
+mass-budget residual was 2.61e-11 of initial active mass. This demonstrates
+resolution sensitivity of the near-hole evolution, NOT stability over an
+orbit or a validated inner boundary. Final figures and restart checkpoint:
+  $TECLYN_OUTPUT/grhd_torus_20261118_a/evolved64_t5/torus_density.png
+  $TECLYN_OUTPUT/grhd_torus_20261118_a/evolved64_t5/torus_diagnostics.png
+  $TECLYN_OUTPUT/grhd_torus_20261118_a/evolved64_t5/checkpoints/
+To request this finer configuration from scratch, override params_torus.txt
+with "amr.n_cell=64 64 32" and evolution.stop_time=5, and set a new output path.
+
+The same coarse 48x48x24 fluid run with a fixed Schwarzschild metric also
+reached t=5M without recovery failures or floor resets. R90 changed +0.0705%,
+RMS height +3.344%, and density L1 was 4.963%. Its continuation took 129
+seconds, with mass-budget residual 5.81e-11 of initial active mass. This
+control supports a metric-evolution origin for the coarse coupled failure,
+rather than a standalone instability of the GRHD torus evolution.
+
+Final checks in $TECLYN_OUTPUT/validation/grhd_torus_final_checks_20261118_a/
+passed both new invalid-input cases. Re-running Michel fixed32 with the
+shared Schwarzschild initializer reproduced the old final full state
+exactly (maximum absolute difference zero), in 33.4 seconds.
+
+KITP preparation and progress saving
+-----------------------------------
+PROGRESS.txt records the current verified state, failures, output locations
+and remaining work. snapshot_progress.py writes a new source archive plus
+hash manifest, checks archived bytes against live source, and writes COMPLETE
+only on success. It includes shared GRHD headers and the standalone tests,
+but not binaries, simulation output, dependencies or credentials. Existing
+snapshot directories are rejected. This is local preservation, not GitHub
+publication or an independent off-filesystem backup.
+
+KITPProfile.hpp supplies geometry-independent cavity density, radial and
+azimuthal coordinate velocities, and the normalized cell-averaged vertical
+Gaussian from the existing driver's "sailfish" convention. The scale height
+is H=(aspect_ratio)*r/sqrt(pressure_divisor); column density, not midplane
+volume density, is preserved in a finite z domain. The finite outer cutoff
+width is one binary separation. Inverse-frequency powers are evaluated in
+a scaled form to avoid the singular r=0 evaluation; this is checked against
+the original equations at nonzero radius.
+
+Standalone validation (no AMReX/Chombo dependency):
+  g++ -std=c++20 -Wall -Wextra -Werror -IExamples/GRHDTeclyn \
+    Examples/GRHDTeclyn/tests/KITPProfileTest.cpp -o /tmp/kitp_profile_test
+  /tmp/kitp_profile_test
+
+The preparation snapshot contained only this helper. It is now connected to
+the binary startup driver described below, which supplies the metric, pressure
+and GR velocity conversion. The existing GRDzhadzha comparison
+has a prescribed circular orbit; native GRTeclyn BinaryBH/TwoPunctures evolves
+an NR binary. Choosing one does not silently authorize replacing the other.
+
+Evolved NR binary KITP startup (implementation under validation)
+---------------------------------------------------------------
+The user selected an evolved NR binary, not a prescribed circular metric.
+Build the optional mode using native TwoPunctures and GSL:
+  make -C Examples/GRHDTeclyn -j1 USE_MPI=FALSE USE_TWOPUNCTURES=TRUE \
+    GSL_HOME=/path/to/gsl
+TWOPUNCTURES_HOME defaults to output/build_dependencies/TwoPunctures in the
+GRDzhadzha repository. The dependency is pinned for these tests at
+6f3cdf37f4b7f4e3fc48e55ff78c503d86fd8899. No tracked GRTeclyn source is changed.
+The executable is GRHDTeclyn3d.gnu.TwoPunctures.ex. The global CH_SPACEDIM
+compatibility definition was removed because it selects the Chombo interface
+inside TwoPunctures. Shared fluid array extents now use GRHD::fluid_dimension,
+which remains CH_SPACEDIM in the original Chombo-backed path and 3 in this port.
+
+params_binary_kitp.txt requests centered, equal bare masses 0.5+0.5, coordinate
+separation 12, no spins, and opposite tangential momenta seeded from Newtonian
+circular motion. These are NOT eccentricity-reduced NR orbital parameters;
+bare-mass sum is the quoted unit M, not the measured ADM total mass. Native
+TwoPunctures solves vacuum constraints. Dilute gas is then added; its matter
+contribution is NOT included in the initial elliptic solve. Solver residuals
+and spatial constraint residuals must therefore be checked separately.
+
+The full CCZ4 and moving-puncture gauge evolve, with G=1 and gas sources.
+There is no analytic trajectory, held interior, sink term, or periodic reset
+of the initial metric. This mode rejects hydro.evolve_metric=false. The
+uniform startup grids do not resolve the horizons: no natural-accretion or
+production binary-disk claim follows from a successful short run. Puncture
+tracking, horizon finding, adequate near-hole resolution, and conservative
+hydro AMR remain requirements for an orbital comparison.
+
+Fluid initialization uses the tested KITP profile, a finite-height normalized
+cell-average Gaussian, sigma0=1e-9, Mach=10, and H/r=0.1/sqrt(5/3). The pressure
+is initially rho*(-Phi)/(Mach^2*5/3), bounded below by the atmosphere pressure.
+Phi is a softened point-mass potential used ONLY for the initial temperature;
+the spacetime is not softened. Coordinate velocities are converted using the
+actual initial lapse and shift; non-timelike states abort instead of being
+clipped. Gas thereafter evolves adiabatically (gamma=5/3), without viscosity
+or isothermal reset. These thermal and orbital differences from Sailfish must
+be preserved in any comparison labels.
+The supplied coordinate-rotation field is not guaranteed timelike arbitrarily
+close to a puncture where the initial lapse collapses. Before horizon-scale
+refinement, implement/test a regular initial cavity-atmosphere velocity there;
+simply increasing resolution may otherwise trigger the deliberate timelike
+check. This is an initial-data issue, not permission to introduce a sink or
+silently cap evolved velocities.
+
+Global first-order extrapolation fills physical ghost cells. Their inward
+normal coordinate fluid velocities are clipped to zero, followed by a
+conserved-state rebuild. This is an outflow ghost prescription, not a claim
+that every numerical boundary face flux is nonnegative; actual signed fluxes
+are measured. MetricBoundary applies native Sommerfeld only to an alias of
+the metric RHS components. It cannot overwrite conservative fluid components.
+The full-domain rest-mass budget includes all cells, including the puncture
+neighbourhood. Floors and recovery errors retain their existing audit policy.
+
+binary_kitp.csv records mass, cavity mass, outer flux, velocity/metric extrema,
+and constraints outside the initial puncture neighbourhood and in the disk.
+These masks refer to INITIAL puncture positions, appropriate only for startup.
+binary_columns_*.csv records actual sums of rho*dz and dens_D*dz; the former
+is a coordinate column for comparison, not a gauge-invariant surface density.
+The xy/xz slices and native checkpoints/plotfiles are also saved. A restart
+signature checks the gas model and TwoPunctures inputs as well as the existing
+fluid/CCZ4/gauge settings.
+
+Startup grid selection (2026-11-18): 64x64x32 on a 96x96x48 domain failed
+fluid recovery near a puncture. Reducing dt from 0.075 to 0.015 did not cure
+the failure (last completed time 0.03M). With unchanged physics, 96x96x48
+reached 0.1M without recovery failures or resets. This is now the default,
+but it still does NOT resolve horizons. Failed controls are retained under
+$TECLYN_OUTPUT/validation/binary_kitp_20261118_a. The finer control's initial
+columns matched the analytic finite-height normalization to 1.66e-14 relative;
+its integrated outer-flux mass-budget residual was 4.19e-11 relative.
+This is a startup consistency check, not a spatial-convergence demonstration.
+Initial max Hamiltonian in the R>2a mask was 0.002834, nearly unchanged at
+0.1M; the mask includes outer-boundary cells. The full spacetime constraint
+error, especially near punctures and boundaries, remains unvalidated.
+TwoPunctures residual was 6.09e-12 and total ADM mass 1.0102268445.
+
+  python3 Examples/GRHDTeclyn/validate_binary_kitp.py \
+    Examples/GRHDTeclyn/GRHDTeclyn3d.gnu.TwoPunctures.ex \
+    /scratch/mjhatto/GRTeclyn/output/validation/binary_kitp_NEW
+  python3 Examples/GRHDTeclyn/plot_binary_kitp.py \
+    /scratch/mjhatto/GRTeclyn/output/validation/binary_kitp_NEW/fine96
+The optional --continue-to 1 requests a bounded restart continuation. The
+optional --coarse-control reproduces the known-failing coarse diagnostic;
+it is not part of the passing default suite.
+
+Final startup and continuation evidence (2026-11-18)
+--------------------------------------------------
+$TECLYN_OUTPUT/validation/binary_kitp_20261118_b contains five passed startup
+checks: kernels, 96x96x48 evolution to 0.1M, exact full-state restart, changed
+disk rejection, and frozen-metric rejection. The initial run took 93.62 s on
+one CPU core. The restart maximum absolute state difference was zero.
+
+The optional continuation to 1M DID NOT FINISH. Its last completed time and
+checkpoint are 0.75M and fine96_continued/checkpoints/chk00015. The process
+failed at cell (54,47,23), near x=6.5, y=z=-0.5, during the following step.
+The residual evaluated at the pressure floor was positive, 9.19e-19, for
+D=5.76e-15: the conserved state no longer admitted a positive-pressure root.
+This is not a Newton-iteration timeout or an absolute-density tolerance
+problem. No fluid resets or mass additions/removals occurred before failure.
+The mass-budget residual through 0.75M was 2.46e-10 relative (including signed
+outer flux). This does not establish positivity or near-hole accuracy.
+
+A restart from 0.75M with dt reduced from 0.05 to 0.01 also failed in the SAME
+cell after the completed 0.77M step; f(p_floor)=1.63e-19. Its last checkpoint
+is fine96_small_dt/checkpoints/chk00017. The original coarse spatial-grid
+failure and these two fine-grid failures suggest spatial discretization and
+near-puncture fluid admissibility need attention. They do NOT prove that
+resolution alone will cure it. Do not introduce unaccounted heating/resets or
+describe this prototype as a resolved natural-accretion demonstration.
+
+Actual saved data figures at 0.75M:
+  fine96_continued/binary_kitp_density.png (integrated coordinate columns)
+  fine96_continued/binary_kitp_slices.png (near-central xy/xz volume density)
+These retain inferno and log limits [-3,0.5], with explicit normalizations.
+0.75M is only 0.00287 of the nominal Newtonian binary period 261.19M, so these
+figures cannot establish cavity/stream/minidisk behavior over an orbit.
+completed_state_audit.json explicitly records both failed continuations. The
+original running validator left their status as checking when assertions
+raised; its reporting wrapper is fixed for future runs. Original results and
+logs are preserved, not overwritten to claim success.
+
+All 13 existing adapter regressions passed with the TP-enabled executable:
+  $TECLYN_OUTPUT/validation/binary_kitp_port_regression_20261118_a/results.json
+Legacy shared-kernel build and test passed:
+  $TECLYN_OUTPUT/logs/binary_kitp_legacy_build_20261118_b.log
+  $TECLYN_OUTPUT/logs/binary_kitp_legacy_test_20261118_a.log
+No tracked GRTeclyn code was changed. No new Slurm jobs were submitted and no
+remote push was performed. A checksummed final source snapshot is stored at
+$TECLYN_OUTPUT/source_snapshots/20261118_binary_startup_with_documented_failure.
+
+References
+----------
+GRTeclyn docs/matter_classes.md and Examples/ScalarField/ScalarFieldLevel.cpp.
+AMReX Src/Amr/AMReX_AmrLevel.H (RK stages and ghost filling).
+Michel benchmark reference: "Simulations of recoiling black holes:
+adaptive mesh refinement and radiative transfer" (2017), section 2.2,
+https://www.aanda.org/articles/aa/pdf/2017/02/aa29191-16.pdf
+and local Tests/GRHDLevelDataMichelAccretion/GRHDLevelDataMichelAccretion.cpp.
+Constant-ell torus reference: "ADER discontinuous Galerkin schemes for
+general-relativistic ideal magnetohydrodynamics", Appendix A,
+https://academic.oup.com/mnras/article/477/4/4543/4952004
+Clemson: AI Code Assistants on Palmetto,
+docs_palmetto/ai_code_assistants.md,
+https://docs.rcd.clemson.edu/palmetto/ai_code_assistants/
+(development work belongs inside a compute allocation).

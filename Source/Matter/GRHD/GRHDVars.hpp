@@ -6,7 +6,7 @@
 #ifndef GRHD_VARS_HPP_
 #define GRHD_VARS_HPP_
 
-#include "Tensor.hpp"
+#include "FluidMath.hpp"
 
 namespace GRHD
 {

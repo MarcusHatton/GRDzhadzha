@@ -74,6 +74,18 @@ struct SimulationConfig
     double sink_rate = 1.0e4;
     double sink_shape = 4.0;
 
+    std::string benchmark = "legacy";
+    std::string initial_data = "kitp";
+    double minidisk_inner_radius_in_a = 0.0;
+    double minidisk_outer_radius_in_a = 0.3;
+    double minidisk_density = 1.0;
+    double minidisk_atmosphere = 1.0e-6;
+    bool local_isothermal = false;
+    bool normalize_vertical_density = false;
+    bool initial_only = false;
+    double pressure_divisor = 5.0 / 3.0;
+    double kinematic_viscosity = 0.0;
+
     bool write_density_frames = true;
     int frame_pixel_scale = 4;
 
@@ -172,20 +184,115 @@ int parse_positive_int(const char *text, const std::string &name)
     return static_cast<int>(value);
 }
 
+double parse_nonnegative_double(const char *text, const std::string &name)
+{
+    errno = 0;
+    char *end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (errno != 0 || end == text || *end != '\0' || !std::isfinite(value) || value < 0.0)
+        throw std::runtime_error(name + " must be a nonnegative finite number");
+    return value;
+}
+
 SimulationConfig make_config_from_args(int argc, char *argv[])
 {
     SimulationConfig config;
+    // Select the preset first so explicit options are independent of order.
+    for (int arg = 1; arg < argc; ++arg)
+        if (std::string(argv[arg]) == "--benchmark")
+        {
+            if (++arg >= argc)
+                throw std::runtime_error("--benchmark requires paper or sailfish");
+            config.benchmark = argv[arg];
+            if (config.benchmark != "paper" && config.benchmark != "sailfish")
+                throw std::runtime_error("--benchmark requires paper or sailfish");
+        }
+    const bool benchmark = config.benchmark != "legacy";
+    double separation = benchmark ? 1000.0 : config.separation;
+    double domain_in_a = 12.0;
+    double orbits = 1.0;
+    double output_orbits = 0.01;
+    double checkpoint_orbits = 0.25;
+    double nu_in_binary_units = 1.0e-3;
+    double sink_radius_in_a = 0.05;
+    double sink_rate_in_omega = 10.0;
+    if (benchmark)
+    {
+        config.num_z_cells = 1;
+        config.num_cells = 512;
+        config.alpha_viscosity = 0.0;
+        config.rho_peak = 1.0;
+        config.rho_floor = 1.0e-10;
+        config.local_isothermal = true;
+        config.normalize_vertical_density = true;
+        config.pressure_divisor = config.benchmark == "paper" ? 1.0 : 5.0 / 3.0;
+        config.limiter_theta = 1.5;
+    }
     bool have_final_time = false;
+    bool have_orbits = false;
+    bool have_minidisk_options = false;
     for (int arg = 1; arg < argc; ++arg)
     {
         const std::string option = argv[arg];
+        const bool benchmark_option = option == "--orbits" || option == "--domain-in-a" ||
+            option == "--output-orbits" || option == "--checkpoint-orbits" ||
+            option == "--nu" || option == "--sink-radius-in-a" || option == "--sink-rate-in-omega";
+        if (benchmark_option && !benchmark)
+            throw std::runtime_error(option + " requires --benchmark");
+        if (benchmark && (option == "--domain-length" || option == "--checkpoint-interval"))
+            throw std::runtime_error("use --domain-in-a and --checkpoint-orbits with --benchmark");
         auto require_value = [&](const std::string &name) {
             if (++arg >= argc)
                 throw std::runtime_error(name + " requires a value");
             return argv[arg];
         };
 
-        if (option == "--restart")
+        if (option == "--benchmark")
+            require_value(option);
+        else if (option == "--initial-data")
+            config.initial_data = require_value(option);
+        else if (option == "--minidisk-rin")
+        {
+            config.minidisk_inner_radius_in_a = parse_nonnegative_double(require_value(option), option);
+            have_minidisk_options = true;
+        }
+        else if (option == "--minidisk-rout")
+        {
+            config.minidisk_outer_radius_in_a = parse_positive_double(require_value(option), option);
+            have_minidisk_options = true;
+        }
+        else if (option == "--minidisk-density")
+        {
+            config.minidisk_density = parse_positive_double(require_value(option), option);
+            have_minidisk_options = true;
+        }
+        else if (option == "--minidisk-atmosphere")
+        {
+            config.minidisk_atmosphere = parse_positive_double(require_value(option), option);
+            have_minidisk_options = true;
+        }
+        else if (option == "--separation")
+            separation = parse_positive_double(require_value(option), "separation");
+        else if (option == "--orbits")
+        {
+            orbits = parse_positive_double(require_value(option), "orbits");
+            have_orbits = true;
+        }
+        else if (option == "--domain-in-a")
+            domain_in_a = parse_positive_double(require_value(option), "domain_in_a");
+        else if (option == "--output-orbits")
+            output_orbits = parse_positive_double(require_value(option), "output_orbits");
+        else if (option == "--checkpoint-orbits")
+            checkpoint_orbits = parse_positive_double(require_value(option), "checkpoint_orbits");
+        else if (option == "--nu")
+            nu_in_binary_units = parse_nonnegative_double(require_value(option), "nu");
+        else if (option == "--sink-radius-in-a")
+            sink_radius_in_a = parse_positive_double(require_value(option), "sink_radius_in_a");
+        else if (option == "--sink-rate-in-omega")
+            sink_rate_in_omega = parse_nonnegative_double(require_value(option), "sink_rate_in_omega");
+        else if (option == "--initial-only")
+            config.initial_only = true;
+        else if (option == "--restart")
             config.restart_file = require_value(option);
         else if (option == "--checkpoint-interval")
             config.checkpoint_interval = parse_positive_double(
@@ -212,6 +319,51 @@ SimulationConfig make_config_from_args(int argc, char *argv[])
         }
         else
             throw std::runtime_error("multiple final_time arguments");
+    }
+    config.separation = separation;
+    if (benchmark)
+    {
+        if (have_final_time)
+            throw std::runtime_error("benchmark time is specified with --orbits");
+        const double omega = std::sqrt((config.mass_1 + config.mass_2) /
+                                      std::pow(separation, 3));
+        const double period = 2.0 * std::acos(-1.0) / omega;
+        config.domain_length = domain_in_a * separation;
+        config.final_time = config.initial_only ? 0.0 : orbits * period;
+        config.output_interval = output_orbits * period;
+        config.checkpoint_interval = checkpoint_orbits * period;
+        config.max_dt = 0.002 / omega;
+        config.metric_time_derivative_step = 1.0e-5 / omega;
+        config.softening_radius = 0.05 * separation;
+        config.kinematic_viscosity = nu_in_binary_units * separation * separation * omega;
+        config.sink_size = sink_radius_in_a * separation / config.mass_1;
+        config.sink_rate = sink_rate_in_omega * omega;
+        if (config.num_z_cells != 1)
+            config.rho_floor /= separation; // Volume-density unit is Sigma0/a.
+        config.pressure_floor = config.rho_floor *
+            (config.mass_1 + config.mass_2) / separation * 1.0e-4;
+    }
+    else if (have_orbits)
+        throw std::runtime_error("--orbits requires --benchmark");
+    if (config.initial_only)
+        config.final_time = 0.0;
+    if (config.initial_data != "kitp" && config.initial_data != "minidisks")
+        throw std::runtime_error("--initial-data requires kitp or minidisks");
+    if (have_minidisk_options && config.initial_data != "minidisks")
+        throw std::runtime_error("--minidisk-* options require --initial-data minidisks");
+    if (config.initial_data == "minidisks")
+    {
+        if (config.benchmark != "sailfish" || config.mass_1 != config.mass_2)
+            throw std::runtime_error("minidisks requires --benchmark sailfish and equal masses");
+        if (config.minidisk_inner_radius_in_a >= config.minidisk_outer_radius_in_a ||
+            config.minidisk_outer_radius_in_a > 0.5)
+            throw std::runtime_error("minidisks requires 0 <= rin < rout <= 0.5 (in units of a)");
+        const double column_floor = config.num_z_cells == 1 ? config.rho_floor :
+            config.rho_floor * config.num_z_cells * config.domain_length/config.num_cells;
+        if (config.minidisk_atmosphere < column_floor ||
+            config.minidisk_density <= config.minidisk_atmosphere)
+            throw std::runtime_error("minidisks requires density > atmosphere >= density floor");
+        config.rho_peak = config.minidisk_density;
     }
     return config;
 }
@@ -342,8 +494,67 @@ GRHD::RecoveryOptions make_recovery_options(const SimulationConfig &config)
     options.max_iterations = 80;
     options.pressure_floor = config.pressure_floor;
     options.max_velocity_squared = std::min(0.95, config.max_velocity_squared + 0.03);
+    if (config.benchmark != "legacy" &&
+        (config.num_z_cells != 1 || config.initial_data == "minidisks"))
+        options.density_scaled_tolerance = true;
     return options;
 }
+
+using KitpOperatorBase = GRHD::TimeDependentFixedBGLevelDataFiniteVolumeOperator<
+    IdealGasEOS, BinaryPNFactory>;
+
+std::array<bool, CH_SPACEDIM> kitp_no_inflow_boundaries(const SimulationConfig &config)
+{
+    std::array<bool, CH_SPACEDIM> result = {};
+    // Isolated minidisks must not be replenished by extrapolated edge gas.
+    result[0] = result[1] = config.initial_data == "minidisks";
+    result[2] = config.benchmark != "legacy" && config.num_z_cells != 1;
+    return result;
+}
+
+// Audit every explicit recovery, including RK stages. These are gross changes
+// since process start, not a time-integrated physical source or restart total.
+class KitpOperator : public KitpOperatorBase
+{
+    bool m_audit;
+public:
+    double added_D = 0.0, removed_D = 0.0, max_changed_D = 0.0;
+    KitpOperator(const IdealGasEOS &eos, const BinaryPNFactory &factory,
+                 double dx, const std::array<double, CH_SPACEDIM> &center,
+                 const SimulationConfig &config)
+        : KitpOperatorBase(eos, factory, dx, center, make_atmosphere_options(config),
+                          config.limiter_theta, config.use_reconstruction,
+                          make_recovery_options(config), config.use_static_metric_sources,
+                          config.use_metric_volume_time_sources,
+                          config.metric_time_derivative_step, kitp_no_inflow_boundaries(config)),
+          m_audit(config.benchmark != "legacy" && config.num_z_cells != 1) {}
+
+    GRHD::AtmosphereResetDiagnostics recover_primitives(
+        LevelData<FArrayBox> &state, double time)
+    {
+        if (!m_audit)
+            return KitpOperatorBase::recover_primitives(state, time);
+        std::vector<double> before;
+        const auto &grids = state.disjointBoxLayout();
+        for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+            for (BoxIterator bit(grids[dit]); bit.ok(); ++bit)
+                before.push_back(GRHD::load_conserved(state[dit], bit()).D);
+        auto result = KitpOperatorBase::recover_primitives(state, time);
+        std::size_t index = 0;
+        for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+            for (BoxIterator bit(grids[dit]); bit.ok(); ++bit)
+            {
+                const double old_D = before[index++];
+                const double new_D = GRHD::load_conserved(state[dit], bit()).D;
+                const double change = new_D - old_D;
+                added_D += std::max(0.0, change);
+                removed_D += std::max(0.0, -change);
+                if (change != 0.0)
+                    max_changed_D = std::max(max_changed_D, std::max(old_D, new_D));
+            }
+        return result;
+    }
+};
 
 double total_mass(const SimulationConfig &config)
 {
@@ -396,9 +607,10 @@ BinaryState make_binary_state(const SimulationConfig &config, double time)
     return state;
 }
 
-double stable_logistic_cutoff(double radius, double outer_radius)
+double stable_logistic_cutoff(double radius, double outer_radius,
+                             double width = 1.0)
 {
-    const double arg = -2.0 * (radius - outer_radius);
+    const double arg = -2.0 * (radius - outer_radius) / width;
     if (arg > 700.0)
         return 1.0;
     if (arg < -700.0)
@@ -415,7 +627,8 @@ double kitp_sigma_midplane(double radius, const SimulationConfig &config)
             std::exp(-std::pow(cavity_radius / safe_radius, 12.0)) +
         config.cavity_delta;
     return cavity_profile *
-           stable_logistic_cutoff(radius, config.outer_cutoff_radius);
+           stable_logistic_cutoff(radius, config.outer_cutoff_radius,
+                                 config.benchmark == "legacy" ? 1.0 : config.separation);
 }
 
 double kitp_radial_velocity(double radius, double phi,
@@ -462,6 +675,209 @@ double binary_point_mass_potential(
     return potential;
 }
 
+// Isothermal projection changes energy while preserving Valencia D and S_i.
+// The pressure floor is included in the scalar enthalpy solve.
+template <class eos_t>
+GRHD::Primitive<double> isothermal_primitive(
+    GRHD::Conserved<double> &conserved, double temperature,
+    const GRHD::CellGeometry &geometry, const eos_t &eos,
+    double pressure_floor)
+{
+    if (!(conserved.D > 0.0) || !std::isfinite(conserved.D))
+        throw std::runtime_error("invalid D in isothermal projection");
+    const double s2 = TensorAlgebra::compute_dot_product(
+        conserved.S_L, conserved.S_L, geometry.spatial_metric_UU);
+    const double factor = eos.adiabatic_index() / (eos.adiabatic_index() - 1.0);
+    double h = 1.0 + factor * temperature;
+    double W = std::sqrt(1.0 + s2 / std::pow(conserved.D * h, 2));
+    if (conserved.D / W * temperature < pressure_floor)
+    {
+        double lo = 1.0;
+        double hi = W;
+        for (int n = 0; n < 64; ++n)
+        {
+            W = 0.5 * (lo + hi);
+            h = 1.0 + factor * std::max(temperature, pressure_floor * W / conserved.D);
+            if (std::pow(conserved.D * h, 2) * (W * W - 1.0) > s2)
+                hi = W;
+            else
+                lo = W;
+        }
+        W = 0.5 * (lo + hi);
+        h = 1.0 + factor * std::max(temperature, pressure_floor * W / conserved.D);
+    }
+    GRHD::Primitive<double> primitive;
+    primitive.rho = conserved.D / W;
+    primitive.pressure = std::max(pressure_floor, primitive.rho * temperature);
+    primitive.eps = primitive.pressure / ((eos.adiabatic_index() - 1.0) * primitive.rho);
+    FOR(i)
+    {
+        primitive.velocity_U[i] = 0.0;
+        FOR(j)
+            primitive.velocity_U[i] += geometry.spatial_metric_UU[i][j] *
+                conserved.S_L[j] / (conserved.D * h * W);
+    }
+    conserved.tau = conserved.D * h * W - primitive.pressure - conserved.D;
+    return primitive;
+}
+
+template <class eos_t>
+void apply_kitp_thermal_reset(
+    LevelData<FArrayBox> &state, double time, double dx,
+    const std::array<double, CH_SPACEDIM> &center,
+    const SimulationConfig &config, const eos_t &eos)
+{
+    if (!config.local_isothermal)
+        return;
+    const auto background = make_background_factory(config, dx)(time);
+    const auto binary = make_binary_state(config, time);
+    const auto &grids = state.disjointBoxLayout();
+    for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+        for (BoxIterator bit(grids[dit]); bit.ok(); ++bit)
+        {
+            const auto iv = bit();
+            const Coordinates<double> coords(iv, dx, center);
+            const std::array<double, CH_SPACEDIM> position = {coords.x, coords.y, coords.z};
+            const double temperature = -binary_point_mass_potential(position, binary, config) /
+                (config.mach * config.mach * config.pressure_divisor);
+            const auto geometry = GRHD::load_fixed_background_geometry(background, iv, dx, center);
+            auto conserved = GRHD::load_conserved(state[dit], iv);
+            const auto primitive = isothermal_primitive(conserved, temperature, geometry, eos,
+                                                        config.pressure_floor);
+            GRHD::store_conserved(state[dit], iv, conserved);
+            GRHD::store_primitive(state[dit], iv, primitive);
+        }
+}
+
+double cell_averaged_vertical_gaussian(double H, double z, const SimulationConfig &config)
+{
+    const double dx = config.domain_length / config.num_cells;
+    const double root2H = std::sqrt(2.0) * H;
+    const double lower = (z - 0.5*dx) / root2H;
+    const double upper = (z + 0.5*dx) / root2H;
+    double fraction;
+    if (lower >= 0.0)
+        fraction = 0.5 * (std::erfc(lower) - std::erfc(upper));
+    else if (upper <= 0.0)
+        fraction = 0.5 * (std::erfc(-upper) - std::erfc(-lower));
+    else
+        fraction = 0.5 * (std::erf(upper) - std::erf(lower));
+    const double retained = std::erf(0.5 * config.num_z_cells * dx / root2H);
+    return fraction / (dx * retained);
+}
+
+double kitp_vertical_profile(double radius, double z, const SimulationConfig &config)
+{
+    if (config.num_z_cells == 1)
+        return 1.0;
+    // In the far field H=c_iso/Omega_K; the Sailfish temperature includes 1/gamma.
+    const double pressure_factor = config.benchmark == "legacy" ? 1.0 :
+                                   std::sqrt(config.pressure_divisor);
+    const double H = std::max(config.aspect_ratio * radius / pressure_factor, 1.0e-12);
+    if (config.benchmark != "legacy")
+    {
+        // Cell-average the Gaussian and normalize within the finite z domain.
+        // This preserves Sigma even where H is smaller than one grid cell.
+        return cell_averaged_vertical_gaussian(H, z, config);
+    }
+    double profile = std::exp(-0.5 * std::pow(z / H, 2));
+    if (config.normalize_vertical_density)
+        profile /= std::sqrt(2.0 * std::acos(-1.0)) * H;
+    return profile;
+}
+
+double minidisk_scale_height(const std::array<double, CH_SPACEDIM> &position,
+                            const BinaryState &binary, const SimulationConfig &config)
+{
+    // Thin-layer hydrostatic estimate in the softened binary potential.
+    // Use the same binary-potential temperature as the isothermal projection.
+    double potential_depth = 0.0, vertical_frequency_squared = 0.0;
+    for (int body = 0; body < 2; ++body)
+    {
+        const double r2 = std::pow(position[0]-binary.position[body][0], 2) +
+                          std::pow(position[1]-binary.position[body][1], 2) +
+                          config.softening_radius*config.softening_radius;
+        potential_depth += binary.mass[body]/std::sqrt(r2);
+        vertical_frequency_squared += binary.mass[body]/std::pow(r2, 1.5);
+    }
+    return std::sqrt(potential_depth/(config.mach*config.mach*
+        config.pressure_divisor*vertical_frequency_squared));
+}
+
+template <class eos_t>
+GRHD::Primitive<double> sailfish_minidisks_primitive(
+    const std::array<double, CH_SPACEDIM> &position,
+    const BinaryState &binary, const SimulationConfig &config,
+    const eos_t &eos, const GRHD::CellGeometry &geometry,
+    const GRHD::AtmosphereOptions &atmosphere)
+{
+    auto primitive = GRHD::make_atmosphere_primitive<double>(eos, atmosphere);
+    primitive.rho = config.minidisk_atmosphere;
+    double potential = binary_point_mass_potential(position, binary, config);
+    Tensor<1, double> coordinate_velocity;
+    FOR(i) { coordinate_velocity[i] = 0.0; }
+    bool in_disk = false;
+    double outer_bound = 0.0;
+    for (int body = 0; body < 2; ++body)
+    {
+        const double x = position[0] - binary.position[body][0];
+        const double y = position[1] - binary.position[body][1];
+        const double radius = std::hypot(x, y);
+        const double outer = config.minidisk_outer_radius_in_a * config.separation;
+        outer_bound = std::max(outer_bound,
+            std::hypot(binary.position[body][0], binary.position[body][1]) + outer);
+        if (radius > config.minidisk_inner_radius_in_a * config.separation && radius < outer)
+        {
+            primitive.rho = config.minidisk_density;
+            // Match Sailfish: unsoftened Keplerian velocity, softened host-only pressure.
+            const double speed = std::sqrt(binary.mass[body] / radius);
+            coordinate_velocity[0] = binary.velocity[body][0] - speed * y / radius;
+            coordinate_velocity[1] = binary.velocity[body][1] + speed * x / radius;
+            potential = -binary.mass[body] / std::hypot(radius, config.softening_radius);
+            in_disk = true;
+            break;
+        }
+    }
+    if (!in_disk)
+    {
+        const double radius = std::hypot(position[0], position[1]);
+        if (radius > outer_bound)
+        {
+            const double speed = std::sqrt(total_mass(config) / radius);
+            coordinate_velocity[0] = -speed * position[1] / radius;
+            coordinate_velocity[1] = speed * position[0] / radius;
+        }
+    }
+    if (config.num_z_cells > 1)
+    {
+        const double height = config.num_z_cells*config.domain_length/config.num_cells;
+        const double ambient_rho = config.minidisk_atmosphere/height;
+        primitive.rho = ambient_rho;
+        if (in_disk)
+        {
+            const double H = minidisk_scale_height(position, binary, config);
+            const double disk_rho = (config.minidisk_density-config.minidisk_atmosphere)*
+                cell_averaged_vertical_gaussian(H, position[2], config);
+            primitive.rho += disk_rho;
+            // The distant atmosphere inside the binary region is stationary.
+            // Blend by mass so tenuous gas does not inherit fast disk rotation.
+            FOR(i) coordinate_velocity[i] *= disk_rho/primitive.rho;
+        }
+        potential = binary_point_mass_potential(position, binary, config);
+    }
+    primitive.pressure = std::max(config.pressure_floor,
+        -primitive.rho * potential / (config.mach * config.mach * config.pressure_divisor));
+    primitive.eps = primitive.pressure / ((eos.adiabatic_index() - 1.0) * primitive.rho);
+    FOR(i) primitive.velocity_U[i] = (coordinate_velocity[i] + geometry.shift_U[i]) / geometry.lapse;
+    // Do not silently clip Newtonian initial velocities into a different GR state.
+    const double v2 = TensorAlgebra::compute_dot_product(
+        primitive.velocity_U, primitive.velocity_U, geometry.spatial_metric_LL);
+    if (!std::isfinite(v2) || v2 >= config.max_velocity_squared)
+        throw std::runtime_error("minidisk initial speed exceeds the GRHD limit; increase separation or --minidisk-rin");
+    GRHD::enforce_primitive_floors(primitive, eos, geometry.spatial_metric_LL, atmosphere);
+    return primitive;
+}
+
 template <class eos_t>
 GRHD::Primitive<double> kitp_primitive(
     const std::array<double, CH_SPACEDIM> &position,
@@ -469,6 +885,8 @@ GRHD::Primitive<double> kitp_primitive(
     const eos_t &eos, const GRHD::CellGeometry &geometry,
     const GRHD::AtmosphereOptions &atmosphere)
 {
+    if (config.initial_data == "minidisks")
+        return sailfish_minidisks_primitive(position, binary, config, eos, geometry, atmosphere);
     GRHD::Primitive<double> primitive =
         GRHD::make_atmosphere_primitive<double>(eos, atmosphere);
 
@@ -478,10 +896,7 @@ GRHD::Primitive<double> kitp_primitive(
         return primitive;
 
     const double phi = std::atan2(position[1], position[0]);
-    const double scale_height = std::max(config.aspect_ratio * radius, 1.0e-12);
-    const double vertical_profile =
-        std::exp(-0.5 * (position[2] / scale_height) *
-                            (position[2] / scale_height));
+    const double vertical_profile = kitp_vertical_profile(radius, position[2], config);
     const double zero_sigma = config.rho_floor / config.rho_peak;
     const double density_scale =
         kitp_sigma_midplane(radius, config) * vertical_profile + zero_sigma;
@@ -493,7 +908,7 @@ GRHD::Primitive<double> kitp_primitive(
                  -potential / (config.mach * config.mach));
     primitive.pressure = std::max(
         config.pressure_floor,
-        primitive.rho * sound_speed_squared / eos.adiabatic_index());
+        primitive.rho * sound_speed_squared / config.pressure_divisor);
     primitive.eps = primitive.pressure /
                     ((eos.adiabatic_index() - 1.0) * primitive.rho);
 
@@ -657,7 +1072,19 @@ void apply_kitp_sink_decay(
             if (rate == 0.0)
                 continue;
 
-            const double decay = std::exp(-rate * dt);
+            double decay = std::exp(-rate * dt);
+            if (config.benchmark != "legacy")
+            {
+                // Remove mass, momentum, and energy in the same proportion.
+                // Stop at the density floor without adding a stationary reservoir.
+                const double rho = GRHD::load_primitive(state[dit], iv).rho;
+                decay = std::min(1.0, std::max(decay, atmosphere.rho_floor / rho));
+                state[dit](iv, c_GRHD_D) = decay * conserved.D;
+                state[dit](iv, c_GRHD_tau) = decay * conserved.tau;
+                FOR(dir)
+                    state[dit](iv, c_GRHD_S1 + dir) = decay * conserved.S_L[dir];
+                continue;
+            }
             state[dit](iv, c_GRHD_D) =
                 atmosphere_D + decay * (conserved.D - atmosphere_D);
             state[dit](iv, c_GRHD_tau) =
@@ -688,6 +1115,8 @@ double alpha_dynamic_viscosity(const GRHD::Primitive<double> &primitive,
                                const SimulationConfig &config,
                                const IdealGasEOS &eos)
 {
+    if (config.kinematic_viscosity > 0.0)
+        return primitive.rho * config.kinematic_viscosity;
     if (config.alpha_viscosity == 0.0)
         return 0.0;
     double omega_squared = 0.0;
@@ -777,6 +1206,64 @@ GRHD::Conserved<double> viscous_flux_for_cell(
     return flux;
 }
 
+double kitp_face_dynamic_viscosity(double rho_left, double rho_right,
+                                    const SimulationConfig &config)
+{
+    if (config.num_z_cells == 1)
+        return 0.5 * (rho_left + rho_right) * config.kinematic_viscosity;
+    // Harmonic mu is second-order for smooth profiles and bounds mu/rho by
+    // 2*nu on either side of an atmosphere interface, unlike arithmetic mu.
+    const double low = std::min(rho_left, rho_right);
+    const double high = std::max(rho_left, rho_right);
+    return high > 0.0 ? config.kinematic_viscosity * (2.0 * low / (1.0 + low/high)) : 0.0;
+}
+
+double kitp_viscous_timestep(double dx, const SimulationConfig &config)
+{
+    if (config.kinematic_viscosity == 0.0)
+        return std::numeric_limits<double>::max();
+    return (config.num_z_cells == 1 ? 0.15 : 0.04) * dx * dx / config.kinematic_viscosity;
+}
+
+GRHD::Conserved<double> kitp_viscous_face_flux(
+    const FArrayBox &state, const IntVect &left, int normal, double dx,
+    const SimulationConfig &config)
+{
+    const IntVect right = left + GRHD::direction_offset(normal);
+    const int dimensions = config.num_z_cells == 1 ? 2 : CH_SPACEDIM;
+    const auto pleft = GRHD::load_primitive(state, left);
+    const auto pright = GRHD::load_primitive(state, right);
+    const double mu = kitp_face_dynamic_viscosity(pleft.rho, pright.rho, config);
+    double grad[CH_SPACEDIM][CH_SPACEDIM] = {};
+    for (int i = 0; i < dimensions; ++i)
+    {
+        grad[i][normal] = (pright.velocity_U[i] - pleft.velocity_U[i]) / dx;
+        for (int tangent = 0; tangent < dimensions; ++tangent)
+        {
+            if (tangent == normal)
+                continue;
+            for (const IntVect &iv : {left, right})
+            {
+                const auto plus = GRHD::load_primitive(state, iv + GRHD::direction_offset(tangent));
+                const auto minus = GRHD::load_primitive(state, iv - GRHD::direction_offset(tangent));
+                grad[i][tangent] += (plus.velocity_U[i] - minus.velocity_U[i]) / (4.0 * dx);
+            }
+        }
+    }
+    double divergence = 0.0;
+    for (int i = 0; i < dimensions; ++i)
+        divergence += grad[i][i];
+    auto flux = GRHD::zero_conserved<double>();
+    for (int i = 0; i < dimensions; ++i)
+    {
+        const double stress = mu * (grad[i][normal] + grad[normal][i] +
+            (config.viscosity_beta - 2.0 / 3.0) * (i == normal) * divergence);
+        flux.S_L[i] = -stress;
+        flux.tau -= stress * 0.5 * (pleft.velocity_U[i] + pright.velocity_U[i]);
+    }
+    return flux;
+}
+
 void add_kitp_viscous_rhs(FArrayBox &rhs, const FArrayBox &state,
                           const Box &interior_box, const Box &domain_box,
                           double dx,
@@ -786,15 +1273,26 @@ void add_kitp_viscous_rhs(FArrayBox &rhs, const FArrayBox &state,
                           const IdealGasEOS &eos,
                           const GRHD::AtmosphereOptions &atmosphere)
 {
-    if (config.alpha_viscosity == 0.0)
+    if (config.alpha_viscosity == 0.0 && config.kinematic_viscosity == 0.0)
         return;
 
     BoxIterator bit(interior_box);
     for (bit.begin(); bit.ok(); ++bit)
     {
         const IntVect iv = bit();
-        for (int direction = 0; direction < 2; ++direction)
+        const int dimensions = config.benchmark != "legacy" && config.num_z_cells != 1 ? CH_SPACEDIM : 2;
+        for (int direction = 0; direction < dimensions; ++direction)
         {
+            if (config.benchmark != "legacy")
+            {
+                const auto lo = kitp_viscous_face_flux(
+                    state, iv - GRHD::direction_offset(direction), direction, dx, config);
+                const auto hi = kitp_viscous_face_flux(state, iv, direction, dx, config);
+                rhs(iv, c_GRHD_tau) -= (hi.tau - lo.tau) / dx;
+                for (int i = 0; i < dimensions; ++i)
+                    rhs(iv, c_GRHD_S1 + i) -= (hi.S_L[i] - lo.S_L[i]) / dx;
+                continue;
+            }
             const IntVect lo = clamped_neighbor(iv, direction, -1, domain_box);
             const IntVect hi = clamped_neighbor(iv, direction, 1, domain_box);
             const auto flux_lo = viscous_flux_for_cell(
@@ -842,6 +1340,7 @@ void compute_kitp_rhs(level_operator_t &level_operator,
                       const SimulationConfig &config, const eos_t &eos,
                       const GRHD::AtmosphereOptions &atmosphere)
 {
+    apply_kitp_thermal_reset(state, time, dx, center, config, eos);
     level_operator.compute_rhs(rhs, state, domain, inverse_dx_U, time);
     add_kitp_source_rhs(rhs, state, domain.domainBox(), time, dx, center,
                         config, eos, atmosphere);
@@ -855,11 +1354,13 @@ void advance_kitp_ssprk2(level_operator_t &level_operator,
                          double dt, double dx,
                          const std::array<double, CH_SPACEDIM> &center,
                          const SimulationConfig &config, const eos_t &eos,
-                         const GRHD::AtmosphereOptions &atmosphere)
+                         const GRHD::AtmosphereOptions &atmosphere,
+                         GRHD::AtmosphereResetDiagnostics &recovery_totals)
 {
     apply_kitp_sink_decay(state, time, 0.5 * dt, dx, center, config, eos,
                           atmosphere);
-    level_operator.recover_primitives(state, time);
+    recovery_totals.add(level_operator.recover_primitives(state, time));
+    apply_kitp_thermal_reset(state, time, dx, center, config, eos);
 
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
     LevelData<FArrayBox> old_state(grids, NUM_VARS, state.ghostVect());
@@ -871,7 +1372,8 @@ void advance_kitp_ssprk2(level_operator_t &level_operator,
     state.copyTo(stage_state);
     compute_kitp_rhs(level_operator, rhs_initial, state, domain, inverse_dx_U,
                      time, dx, center, config, eos, atmosphere);
-    level_operator.update_conserved(stage_state, rhs_initial, dt, time + dt);
+    level_operator.update_conserved(stage_state, rhs_initial, dt, time + dt, false);
+    recovery_totals.add(level_operator.recover_primitives(stage_state, time + dt));
     compute_kitp_rhs(level_operator, rhs_stage, stage_state, domain,
                      inverse_dx_U, time + dt, dx, center, config, eos,
                      atmosphere);
@@ -883,9 +1385,11 @@ void advance_kitp_ssprk2(level_operator_t &level_operator,
                                              stage_state[dit], rhs_stage[dit],
                                              grids[dit], dt);
     }
+    recovery_totals.add(level_operator.recover_primitives(state, time + dt));
     apply_kitp_sink_decay(state, time + dt, 0.5 * dt, dx, center, config, eos,
                           atmosphere);
-    level_operator.recover_primitives(state, time + dt);
+    recovery_totals.add(level_operator.recover_primitives(state, time + dt));
+    apply_kitp_thermal_reset(state, time + dt, dx, center, config, eos);
 }
 
 Diagnostics compute_diagnostics(
@@ -900,7 +1404,9 @@ Diagnostics compute_diagnostics(
     diagnostics.floored_primitives = recovery_totals.num_floored_primitives;
     diagnostics.conserved_resets = recovery_totals.num_conserved_resets;
 
-    const double cell_volume = std::pow(dx, CH_SPACEDIM);
+    // A one-cell slab represents a surface density, not a dx-thick 3D disk.
+    const bool planar = state.disjointBoxLayout().physDomain().domainBox().size(2) == 1;
+    const double cell_volume = std::pow(dx, planar ? 2 : CH_SPACEDIM);
     const auto background = background_factory(time);
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
     DataIterator dit = grids.dataIterator();
@@ -1006,6 +1512,144 @@ void append_diagnostics(std::ofstream &out, int step, double time,
         << diagnostics.failed_recoveries << ','
         << diagnostics.floored_primitives << ','
         << diagnostics.conserved_resets << '\n';
+    out.flush();
+}
+
+std::array<double, 2> kitp_vertical_boundary_flux(
+    const FArrayBox &state, const Box &interior, const ProblemDomain &domain,
+    const CircularBinaryPN &background, double dx,
+    const std::array<double, CH_SPACEDIM> &center, const SimulationConfig &config)
+{
+    FArrayBox primitives(state.box(), NUM_VARS), slopes(state.box(), NUM_VARS);
+    primitives.copy(state);
+    const IdealGasEOS eos(5.0/3.0);
+    const auto atmosphere = make_atmosphere_options(config);
+    GRHD::fill_conserved_outflow_boundaries_from_fixed_background(
+        primitives, interior, state.box(), domain, background, eos, dx, center,
+        atmosphere, make_recovery_options(config));
+    slopes.setVal(0.0);
+    Box slope_box = state.box();
+    slope_box.grow(-GRHD::direction_offset(2));
+    GRHD::compute_primitive_slopes(slopes, primitives, slope_box, 2, config.limiter_theta);
+    std::array<double, 2> sums = {};
+    for (int side = 0; side < 2; ++side)
+    {
+        const int k = side == 0 ? domain.domainBox().smallEnd(2) : domain.domainBox().bigEnd(2);
+        if (k < interior.smallEnd(2) || k > interior.bigEnd(2))
+            continue;
+        Box face_cells = interior;
+        face_cells.setSmall(2, k);
+        face_cells.setBig(2, k);
+        for (BoxIterator bit(face_cells); bit.ok(); ++bit)
+        {
+            const auto left = side == 0 ? bit() - GRHD::direction_offset(2) : bit();
+            const auto flux = GRHD::compute_farraybox_muscl_hlle_flux_from_fixed_background(
+                primitives, slopes, background, eos, left, 2, dx, center,
+                atmosphere, config.use_reconstruction, &domain, true);
+            const auto geometry = GRHD::average_geometry(
+                GRHD::load_fixed_background_geometry(background, left, dx, center),
+                GRHD::load_fixed_background_geometry(background, left + GRHD::direction_offset(2), dx, center));
+            sums[side] += (side == 0 ? -1.0 : 1.0) * flux.D * dx * dx *
+                std::exp(GRHD::spatial_metric_log_sqrt_det(geometry));
+        }
+    }
+    return sums;
+}
+
+void write_benchmark_diagnostics(
+    const std::string &path, const LevelData<FArrayBox> &state, double time,
+    double dx, const std::array<double, CH_SPACEDIM> &center,
+    const SimulationConfig &config, bool append)
+{
+    if (config.benchmark == "legacy")
+        return;
+    const auto binary = make_binary_state(config, time);
+    const auto background = make_background_factory(config, dx)(time);
+    const double area = dx * dx;
+    const double flux_unit = config.rho_peak * config.separation *
+                            config.separation * binary.omega;
+    const double shell_radius = 0.2 * config.separation;
+    const bool planar = config.num_z_cells == 1;
+    const double volume = planar ? area : area * dx;
+    // Shell integration of D sqrt(gamma) (v_transport - v_BH). Inflow and
+    // outflow are stored separately; positive net_out means net outward flow.
+    double sums[12] = {};
+    double error = 0.0;
+    const auto &grids = state.disjointBoxLayout();
+    for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+    {
+        if (!planar)
+        {
+            const auto boundary = kitp_vertical_boundary_flux(
+                state[dit], grids[dit], grids.physDomain(), background, dx, center, config);
+            sums[10] += boundary[1] / flux_unit;
+            sums[11] += boundary[0] / flux_unit;
+        }
+        for (BoxIterator bit(grids[dit]); bit.ok(); ++bit)
+        {
+            const auto iv = bit();
+            const Coordinates<double> c(iv, dx, center);
+            const std::array<double, CH_SPACEDIM> pos = {c.x, c.y, c.z};
+            const auto p = GRHD::load_primitive(state[dit], iv);
+            const auto u = GRHD::load_conserved(state[dit], iv);
+            const auto g = GRHD::load_fixed_background_geometry(background, iv, dx, center);
+            const double target = std::max(config.pressure_floor,
+                -p.rho * binary_point_mass_potential(pos, binary, config) /
+                (config.mach * config.mach * config.pressure_divisor));
+            error = std::max(error, std::abs(p.pressure - target) / target);
+            const double r = std::hypot(c.x, c.y);
+            if (r < 2.0 * config.separation)
+                sums[0] += p.rho * volume / (config.rho_peak * config.separation * config.separation);
+            if (p.rho <= 1.01 * config.rho_floor)
+                sums[5] += 1.0;
+            sums[6] += 1.0;
+            const double vz = g.lapse * p.velocity_U[2] - g.shift_U[2];
+            sums[7] += p.rho * volume;
+            sums[8] += p.rho * volume * std::pow(c.z / config.separation, 2);
+            sums[9] += p.rho * volume * std::pow(vz / (config.separation * binary.omega), 2);
+            for (int b = 0; b < 2; ++b)
+            {
+                const double rx = c.x - binary.position[b][0];
+                const double ry = c.y - binary.position[b][1];
+                const double rz = planar ? 0.0 : c.z - binary.position[b][2];
+                const double rb = std::sqrt(rx*rx + ry*ry + rz*rz);
+                if (std::abs(rb - shell_radius) > 0.5 * dx || rb == 0.0)
+                    continue;
+                const double vr = ((g.lapse * p.velocity_U[0] - g.shift_U[0] - binary.velocity[b][0]) * rx +
+                    (g.lapse * p.velocity_U[1] - g.shift_U[1] - binary.velocity[b][1]) * ry +
+                    (vz - binary.velocity[b][2]) * rz) / rb;
+                const double flux = u.D * std::exp(GRHD::spatial_metric_log_sqrt_det(g)) * vr * volume / dx / flux_unit;
+                sums[1 + 2*b + (flux > 0.0)] += std::abs(flux);
+            }
+        }
+    }
+#ifdef CH_MPI
+    MPI_Allreduce(MPI_IN_PLACE, sums, 12, MPI_DOUBLE, MPI_SUM, Chombo_MPI::comm);
+    MPI_Allreduce(MPI_IN_PLACE, &error, 1, MPI_DOUBLE, MPI_MAX, Chombo_MPI::comm);
+#endif
+    if (is_io_rank())
+    {
+        std::ofstream out(path, append ? std::ios::app : std::ios::out);
+        if (!out)
+            throw std::runtime_error("cannot write benchmark diagnostics");
+        if (!append)
+        {
+            out << "time,orbits,cavity_mass_in_sigma0_a2,bh1_in,bh1_out,bh1_net_out,"
+                   "bh2_in,bh2_out,bh2_net_out,thermal_relative_error,floor_fraction";
+            if (!planar)
+                out << ",height_rms_in_a,vz_rms_in_aOmega,top_net_out,bottom_net_out";
+            out << '\n';
+        }
+        out << std::setprecision(17) << time << ',' << time * binary.omega / (2*std::acos(-1.0))
+            << ',' << sums[0];
+        for (int b = 0; b < 2; ++b)
+            out << ',' << sums[1+2*b] << ',' << sums[2+2*b] << ',' << sums[2+2*b]-sums[1+2*b];
+        out << ',' << error << ',' << sums[5]/sums[6];
+        if (!planar)
+            out << ',' << std::sqrt(sums[8]/sums[7]) << ',' << std::sqrt(sums[9]/sums[7])
+                << ',' << sums[10] << ',' << sums[11];
+        out << '\n';
+    }
 }
 
 std::string rank_suffix()
@@ -1031,7 +1675,7 @@ void write_slice_csv(const std::string &path, const LevelData<FArrayBox> &state,
     std::ofstream out(path.c_str());
     if (!out)
         throw std::runtime_error("could not open " + path);
-    out << "x,y,radius,rho,pressure,vx,vy,D,Sx,Sy,tau,lapse\n";
+    out << "x,y,radius,rho,pressure,vx,vy,D,Sx,Sy,tau,lapse,transport_vx,transport_vy,z,vz,Sz,transport_vz\n";
     out << std::setprecision(17);
     const auto background = background_factory(time);
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
@@ -1056,9 +1700,62 @@ void write_slice_csv(const std::string &path, const LevelData<FArrayBox> &state,
                     << primitive.velocity_U[0] << ','
                     << primitive.velocity_U[1] << ',' << conserved.D << ','
                     << conserved.S_L[0] << ',' << conserved.S_L[1] << ','
-                    << conserved.tau << ',' << geometry.lapse << '\n';
+                    << conserved.tau << ',' << geometry.lapse << ','
+                    << geometry.lapse * primitive.velocity_U[0] - geometry.shift_U[0] << ','
+                    << geometry.lapse * primitive.velocity_U[1] - geometry.shift_U[1] << ','
+                    << coords.z << ',' << primitive.velocity_U[2] << ',' << conserved.S_L[2] << ','
+                    << geometry.lapse * primitive.velocity_U[2] - geometry.shift_U[2] << '\n';
             }
         }
+    }
+}
+
+void write_3d_projections(const std::string &base, const LevelData<FArrayBox> &state,
+                          double time, double dx,
+                          const std::array<double, CH_SPACEDIM> &center,
+                          const SimulationConfig &config)
+{
+    if (config.benchmark == "legacy" || config.num_z_cells == 1)
+        return;
+    std::ofstream columns(base + "_columns_" + rank_suffix() + ".csv");
+    std::ofstream vertical(base + "_xz_" + rank_suffix() + ".csv");
+    if (!columns || !vertical)
+        throw std::runtime_error("cannot write 3D density projections");
+    columns << "time,x,y,sigma,rho_midplane,z_rms,vz_rms\n" << std::setprecision(17);
+    vertical << "time,x,y,z,rho,pressure,D,Sx,Sy,Sz,tau,vx,vy,vz\n" << std::setprecision(17);
+    const auto &grids = state.disjointBoxLayout();
+    // The driver partitions x/y only, so every local column contains all z cells.
+    for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+    {
+        const auto &box = grids[dit];
+        for (int j = box.smallEnd(1); j <= box.bigEnd(1); ++j)
+            for (int i = box.smallEnd(0); i <= box.bigEnd(0); ++i)
+            {
+                double sigma = 0.0, z2 = 0.0, vz2 = 0.0, midplane = 0.0;
+                const Coordinates<double> column(IntVect(D_DECL(i,j,0)), dx, center);
+                for (int k = box.smallEnd(2); k <= box.bigEnd(2); ++k)
+                {
+                    const IntVect iv(D_DECL(i,j,k));
+                    const Coordinates<double> coords(iv, dx, center);
+                    const auto p = GRHD::load_primitive(state[dit], iv);
+                    const double weight = p.rho * dx;
+                    sigma += weight;
+                    z2 += weight * coords.z * coords.z;
+                    vz2 += weight * p.velocity_U[2] * p.velocity_U[2];
+                    if (k == config.num_z_cells/2)
+                        midplane = p.rho;
+                    if (j == config.num_cells/2)
+                    {
+                        const auto u = GRHD::load_conserved(state[dit], iv);
+                        vertical << time << ',' << coords.x << ',' << coords.y << ',' << coords.z
+                            << ',' << p.rho << ',' << p.pressure << ',' << u.D
+                            << ',' << u.S_L[0] << ',' << u.S_L[1] << ',' << u.S_L[2] << ',' << u.tau
+                            << ',' << p.velocity_U[0] << ',' << p.velocity_U[1] << ',' << p.velocity_U[2] << '\n';
+                    }
+                }
+                columns << time << ',' << column.x << ',' << column.y << ',' << sigma << ',' << midplane
+                        << ',' << std::sqrt(z2/sigma) << ',' << std::sqrt(vz2/sigma) << '\n';
+            }
     }
 }
 
@@ -1122,6 +1819,9 @@ void write_density_frame_ppm(
     const std::array<double, CH_SPACEDIM> &center,
     const SimulationConfig &config, int frame_index)
 {
+    std::ostringstream snapshot_base;
+    snapshot_base << frame_dir << "/frame_" << std::setw(4) << std::setfill('0') << frame_index;
+    write_3d_projections(snapshot_base.str(), state, time, dx, center, config);
     const int scale = std::max(1, config.frame_pixel_scale);
     const int width = config.num_cells * scale;
     const int height = config.num_cells * scale;
@@ -1159,9 +1859,28 @@ void write_density_frame_ppm(
 #endif
 
     ensure_directory(frame_dir);
+    if (config.initial_data == "minidisks" && config.num_z_cells == 1)
+    {
+        const std::string path = snapshot_base.str() + "_density.csv";
+        const std::string temporary = path + ".tmp";
+        std::ofstream density(temporary);
+        density << "time,x,y,sigma\n" << std::setprecision(17);
+        for (int j = 0; j < config.num_cells; ++j)
+            for (int i = 0; i < config.num_cells; ++i)
+            {
+                const Coordinates<double> coords(IntVect(D_DECL(i,j,0)), dx, center);
+                density << time << ',' << coords.x << ',' << coords.y << ','
+                        << local_density[j*config.num_cells+i] << '\n';
+            }
+        density.close();
+        if (!density || std::rename(temporary.c_str(), path.c_str()) != 0)
+            throw std::runtime_error("could not finalize density snapshot " + path);
+    }
     std::vector<unsigned char> pixels(3 * width * height, 0);
     const double log_min = std::log10(config.rho_floor);
-    const double log_max = std::log10(config.rho_peak);
+    const double density_unit = config.benchmark != "legacy" && config.num_z_cells != 1 ?
+        config.rho_peak / config.separation : config.rho_peak;
+    const double log_max = std::log10(density_unit);
     const double log_span = std::max(1.0e-300, log_max - log_min);
     for (int j = 0; j < config.num_cells; ++j)
     {
@@ -1215,7 +1934,9 @@ struct RestartData
 std::string config_signature(const SimulationConfig &config)
 {
     std::ostringstream out;
-    out << std::setprecision(17) << config.num_cells << ' '
+    out << (config.benchmark != "legacy" && config.num_z_cells != 1 ?
+                "kitp_3d_v2 " : "kitp_thermal_v2 ")
+        << std::setprecision(17) << config.num_cells << ' '
         << config.num_z_cells << ' ' << config.num_ghosts << ' '
         << config.domain_length << ' ' << config.output_interval << ' '
         << config.cfl << ' ' << config.max_dt << ' ' << config.mass_1 << ' '
@@ -1232,7 +1953,15 @@ std::string config_signature(const SimulationConfig &config)
         << config.use_metric_volume_time_sources << ' '
         << config.alpha_viscosity << ' ' << config.viscosity_beta << ' '
         << config.sink_size << ' ' << config.sink_rate << ' '
-        << config.sink_shape;
+        << config.sink_shape << ' ' << config.benchmark << ' '
+        << config.local_isothermal << ' ' << config.normalize_vertical_density << ' '
+        << config.pressure_divisor << ' ' << config.kinematic_viscosity;
+    // Preserve existing KITP signatures byte-for-byte; new initial data is distinct.
+    if (config.initial_data != "kitp")
+        out << (config.num_z_cells == 1 ? " sailfish_minidisks_v2_diode " :
+                " sailfish_minidisks_3d_v1 ") << config.minidisk_inner_radius_in_a << ' '
+            << config.minidisk_outer_radius_in_a << ' ' << config.minidisk_density
+            << ' ' << config.minidisk_atmosphere;
     return out.str();
 }
 
@@ -1405,56 +2134,26 @@ void write_checkpoint(
     const Box domain_box = make_domain_box(config);
     const Box storage_box = checkpoint_storage_box(config);
     const std::uint64_t count64 = checkpoint_value_count(storage_box);
-    if (count64 > static_cast<std::uint64_t>(
+    const std::uint64_t plane_count64 = count64 / storage_box.size(2);
+    if (plane_count64 > static_cast<std::uint64_t>(
                       std::numeric_limits<int>::max()))
-        throw std::runtime_error("checkpoint is too large for MPI reduction");
-    const int count = static_cast<int>(count64);
+        throw std::runtime_error("checkpoint plane is too large for MPI reduction");
+    const int count = static_cast<int>(plane_count64);
 
     std::vector<double> local_state(static_cast<std::size_t>(count), 0.0);
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
-    DataIterator dit = grids.dataIterator();
-    for (dit.begin(); dit.ok(); ++dit)
-    {
-        BoxIterator bit(state[dit].box());
-        for (bit.begin(); bit.ok(); ++bit)
-        {
-            const IntVect iv = bit();
-            IntVect owner_iv = iv;
-            FOR(dir)
-            {
-                owner_iv[dir] =
-                    std::max(domain_box.smallEnd(dir),
-                             std::min(domain_box.bigEnd(dir), owner_iv[dir]));
-            }
-            if (!grids[dit].contains(owner_iv))
-                continue;
-            for (int component = 0; component < NUM_VARS; ++component)
-                local_state[checkpoint_value_index(
-                    iv, component, storage_box)] =
-                    state[dit](iv, component);
-        }
-    }
-
-#ifdef CH_MPI
     std::vector<double> global_state(
         is_io_rank() ? static_cast<std::size_t>(count) : 1, 0.0);
-    MPI_Reduce(local_state.data(),
-               is_io_rank() ? global_state.data() : nullptr, count,
-               MPI_DOUBLE, MPI_SUM, 0, Chombo_MPI::comm);
-#else
-    std::vector<double> global_state;
-    global_state.swap(local_state);
-#endif
 
     int write_ok = 1;
     std::string write_error;
+    const std::string temporary_path = path + ".tmp";
+    std::ofstream out;
     if (is_io_rank())
     {
         try
         {
-            const std::string temporary_path = path + ".tmp";
-            std::ofstream out(temporary_path.c_str(),
-                              std::ios::binary | std::ios::trunc);
+            out.open(temporary_path.c_str(), std::ios::binary | std::ios::trunc);
             if (!out)
                 throw std::runtime_error(
                     "could not create checkpoint " + temporary_path);
@@ -1491,17 +2190,8 @@ void write_checkpoint(
             out.write(signature.data(),
                       static_cast<std::streamsize>(signature.size()));
             write_binary_value(out, count64);
-            out.write(
-                reinterpret_cast<const char *>(global_state.data()),
-                static_cast<std::streamsize>(
-                    count64 * sizeof(double)));
-            out.close();
             if (!out)
-                throw std::runtime_error(
-                    "failed while writing checkpoint " + temporary_path);
-            if (std::rename(temporary_path.c_str(), path.c_str()) != 0)
-                throw std::runtime_error(
-                    "could not finalize checkpoint " + path);
+                throw std::runtime_error("failed while writing checkpoint header");
         }
         catch (const std::exception &error)
         {
@@ -1515,6 +2205,59 @@ void write_checkpoint(
     if (!write_ok)
         throw std::runtime_error(
             is_io_rank() ? write_error : "checkpoint write failed on rank 0");
+
+    // Keep the original on-disk ordering, buffering only one global z plane.
+    for (int k = storage_box.smallEnd(2); k <= storage_box.bigEnd(2); ++k)
+    {
+        const Box plane_box(IntVect(D_DECL(storage_box.smallEnd(0), storage_box.smallEnd(1), k)),
+                            IntVect(D_DECL(storage_box.bigEnd(0), storage_box.bigEnd(1), k)));
+        std::fill(local_state.begin(), local_state.end(), 0.0);
+        for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+        {
+            const Box piece = state[dit].box() & plane_box;
+            for (BoxIterator bit(piece); bit.ok(); ++bit)
+            {
+                const IntVect iv = bit();
+                IntVect owner_iv = iv;
+                FOR(dir)
+                    owner_iv[dir] = std::max(domain_box.smallEnd(dir),
+                                            std::min(domain_box.bigEnd(dir), owner_iv[dir]));
+                if (!grids[dit].contains(owner_iv))
+                    continue;
+                for (int component = 0; component < NUM_VARS; ++component)
+                    local_state[checkpoint_value_index(iv, component, plane_box)] =
+                        state[dit](iv, component);
+            }
+        }
+#ifdef CH_MPI
+        MPI_Reduce(local_state.data(), is_io_rank() ? global_state.data() : nullptr,
+                   count, MPI_DOUBLE, MPI_SUM, 0, Chombo_MPI::comm);
+#else
+        global_state.swap(local_state);
+#endif
+        if (is_io_rank())
+            out.write(reinterpret_cast<const char *>(global_state.data()),
+                      static_cast<std::streamsize>(plane_count64 * sizeof(double)));
+    }
+    if (is_io_rank())
+    {
+        out.close();
+        if (!out)
+        {
+            write_ok = 0;
+            write_error = "failed while writing checkpoint " + temporary_path;
+        }
+        else if (std::rename(temporary_path.c_str(), path.c_str()) != 0)
+        {
+            write_ok = 0;
+            write_error = "could not finalize checkpoint " + path;
+        }
+    }
+#ifdef CH_MPI
+    MPI_Bcast(&write_ok, 1, MPI_INT, 0, Chombo_MPI::comm);
+#endif
+    if (!write_ok)
+        throw std::runtime_error(is_io_rank() ? write_error : "checkpoint write failed on rank 0");
 }
 
 RestartData read_checkpoint_metadata(const std::string &path,
@@ -1533,19 +2276,21 @@ void read_checkpoint_state(const std::string &path,
     const Box storage_box = checkpoint_storage_box(config);
     const std::uint64_t expected_count =
         checkpoint_value_count(storage_box);
-    if (expected_count > static_cast<std::uint64_t>(
+    const std::uint64_t plane_count = expected_count / storage_box.size(2);
+    if (plane_count > static_cast<std::uint64_t>(
                              std::numeric_limits<int>::max()))
-        throw std::runtime_error("checkpoint is too large for MPI broadcast");
+        throw std::runtime_error("checkpoint plane is too large for MPI broadcast");
 
     std::vector<double> global_state(
-        static_cast<std::size_t>(expected_count), 0.0);
+        static_cast<std::size_t>(plane_count), 0.0);
     int read_ok = 1;
     std::string read_error;
+    std::ifstream in;
     if (is_io_rank())
     {
         try
         {
-            std::ifstream in(path.c_str(), std::ios::binary);
+            in.open(path.c_str(), std::ios::binary);
             if (!in)
                 throw std::runtime_error(
                     "could not reopen checkpoint " + path);
@@ -1554,13 +2299,6 @@ void read_checkpoint_state(const std::string &path,
             if (header.value_count != expected_count)
                 throw std::runtime_error(
                     "checkpoint state size does not match the grid");
-            in.read(
-                reinterpret_cast<char *>(global_state.data()),
-                static_cast<std::streamsize>(
-                    expected_count * sizeof(double)));
-            if (!in)
-                throw std::runtime_error(
-                    "checkpoint state data is incomplete");
         }
         catch (const std::exception &error)
         {
@@ -1574,26 +2312,35 @@ void read_checkpoint_state(const std::string &path,
     if (!read_ok)
         throw std::runtime_error(
             is_io_rank() ? read_error : "checkpoint read failed on rank 0");
-#ifdef CH_MPI
-    MPI_Bcast(global_state.data(), static_cast<int>(expected_count),
-              MPI_DOUBLE, 0, Chombo_MPI::comm);
-#endif
-
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
-    DataIterator dit = grids.dataIterator();
-    for (dit.begin(); dit.ok(); ++dit)
+    for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+        if (!storage_box.contains(state[dit].box()))
+            throw std::runtime_error("state ghost box exceeds checkpoint storage");
+    for (int k = storage_box.smallEnd(2); k <= storage_box.bigEnd(2); ++k)
     {
-        BoxIterator bit(state[dit].box());
-        for (bit.begin(); bit.ok(); ++bit)
+        const Box plane_box(IntVect(D_DECL(storage_box.smallEnd(0), storage_box.smallEnd(1), k)),
+                            IntVect(D_DECL(storage_box.bigEnd(0), storage_box.bigEnd(1), k)));
+        if (is_io_rank())
         {
-            const IntVect iv = bit();
-            if (!storage_box.contains(iv))
-                throw std::runtime_error(
-                    "state ghost box exceeds checkpoint storage");
-            for (int component = 0; component < NUM_VARS; ++component)
-                state[dit](iv, component) =
-                    global_state[checkpoint_value_index(
-                        iv, component, storage_box)];
+            in.read(reinterpret_cast<char *>(global_state.data()),
+                    static_cast<std::streamsize>(plane_count * sizeof(double)));
+            read_ok = static_cast<bool>(in);
+        }
+#ifdef CH_MPI
+        MPI_Bcast(&read_ok, 1, MPI_INT, 0, Chombo_MPI::comm);
+#endif
+        if (!read_ok)
+            throw std::runtime_error("checkpoint state data is incomplete");
+#ifdef CH_MPI
+        MPI_Bcast(global_state.data(), static_cast<int>(plane_count), MPI_DOUBLE, 0, Chombo_MPI::comm);
+#endif
+        for (DataIterator dit = grids.dataIterator(); dit.ok(); ++dit)
+        {
+            const Box piece = state[dit].box() & plane_box;
+            for (BoxIterator bit(piece); bit.ok(); ++bit)
+                for (int component = 0; component < NUM_VARS; ++component)
+                    state[dit](bit(), component) =
+                        global_state[checkpoint_value_index(bit(), component, plane_box)];
         }
     }
 }
@@ -1615,9 +2362,57 @@ void write_summary(const std::string &path, const SimulationConfig &config,
         throw std::runtime_error("could not open " + path);
     out << std::setprecision(17);
     out << "driver GRHDLevelDataBinaryPNKITPDisk\n";
+    out << "benchmark " << config.benchmark << '\n';
+    out << "initial_data " << config.initial_data << '\n';
+    if (config.initial_data == "minidisks")
+    {
+        out << "minidisk_inner_radius_in_a " << config.minidisk_inner_radius_in_a << '\n';
+        out << "minidisk_outer_radius_in_a " << config.minidisk_outer_radius_in_a << '\n';
+        out << "minidisk_density " << config.minidisk_density << '\n';
+        out << "minidisk_atmosphere " << config.minidisk_atmosphere << '\n';
+        out << "initial_pressure " << (config.num_z_cells == 1 ?
+            "host_only_in_disks_binary_in_atmosphere" : "binary_potential_isothermal") << '\n';
+        if (config.num_z_cells > 1)
+            out << "minidisk_atmosphere_volume_density " << config.minidisk_atmosphere/(config.num_z_cells*dx) << '\n';
+        out << "planar_boundary no_inflow_numerical_flux\n";
+    }
+    out << "local_isothermal " << config.local_isothermal << '\n';
+    out << "pressure_divisor " << config.pressure_divisor << '\n';
+    out << "normalize_vertical_density " << config.normalize_vertical_density << '\n';
+    out << "compactness " << total_mass(config) / config.separation << '\n';
+    out << "binary_period " << 2.0 * std::acos(-1.0) / binary_angular_velocity(config) << '\n';
+    out << "final_orbits " << final_time * binary_angular_velocity(config) / (2.0 * std::acos(-1.0)) << '\n';
+    out << "dx_in_a " << dx / config.separation << '\n';
+    out << "nu_in_binary_units " << config.kinematic_viscosity /
+        (config.separation * config.separation * binary_angular_velocity(config)) << '\n';
+    out << "sink_radius_in_a " << config.sink_size * config.mass_1 / config.separation << '\n';
+    out << "sink_rate_in_omega " << config.sink_rate / binary_angular_velocity(config) << '\n';
     out << "method fixed_grdzhadzha_circular_binary_pn_leveldata_kitp_circumbinary_disk_muscl_hlle_ssprk2\n";
     out << "num_cells " << config.num_cells << '\n';
     out << "num_z_cells " << config.num_z_cells << '\n';
+    out << "z_domain_length " << config.num_z_cells * dx << '\n';
+    out << "z_domain_in_a " << config.num_z_cells * dx / config.separation << '\n';
+    out << "state_components " << NUM_VARS << '\n';
+    out << "checkpoint_io streamed_z_planes\n";
+    if (config.benchmark != "legacy" && config.num_z_cells != 1)
+    {
+        out << "vertical_profile " << (config.initial_data == "minidisks" ?
+            "local_binary_gravity_cell_averaged_gaussian_plus_uniform_atmosphere" :
+            "pressure_matched_cell_averaged_gaussian_normalized_to_box") << '\n';
+        out << "vertical_boundary no_inflow_numerical_flux\n";
+        out << "vertical_flux_diagnostic reconstructed_face\n";
+        out << "viscous_face_density harmonic\n";
+        out << "viscous_cfl 0.04\n";
+        if (config.initial_data == "minidisks")
+            out << "initial_scale_height_rule sqrt_binary_midplane_temperature_over_vertical_frequency_squared\n";
+        else
+            out << "initial_effective_aspect_ratio " << config.aspect_ratio / std::sqrt(config.pressure_divisor) << '\n';
+        out << "rho_unit " << config.rho_peak / config.separation << '\n';
+        out << "recovery_tolerance " << make_recovery_options(config).tolerance << '\n';
+        out << "density_scaled_recovery_tolerance 1\n";
+        if (config.initial_data != "minidisks")
+            out << "cavity_scale_height_cells " << config.aspect_ratio * config.cavity_radius_factor * config.separation / (dx * std::sqrt(config.pressure_divisor)) << '\n';
+    }
     out << "num_boxes " << num_boxes << '\n';
     out << "mpi_ranks " << num_ranks << '\n';
     out << "slice_output "
@@ -1681,6 +2476,7 @@ void write_summary(const std::string &path, const SimulationConfig &config,
 
 } // namespace
 
+#ifndef KITP_DRIVER_TEST
 int main(int argc, char *argv[])
 {
 #ifdef CH_MPI
@@ -1720,20 +2516,12 @@ int main(int argc, char *argv[])
         const auto center = make_center(config, dx);
         const auto background_factory = make_background_factory(config, dx);
         const auto atmosphere = make_atmosphere_options(config);
-        const auto recovery_options = make_recovery_options(config);
-
         Tensor<1, double> inverse_dx_U;
         FOR(dir) { inverse_dx_U[dir] = 1.0 / dx; }
         if (config.num_z_cells == 1)
             inverse_dx_U[2] = 0.0;
 
-        GRHD::TimeDependentFixedBGLevelDataFiniteVolumeOperator<
-            IdealGasEOS, BinaryPNFactory>
-            level_operator(eos, background_factory, dx, center, atmosphere,
-                           config.limiter_theta, config.use_reconstruction,
-                           recovery_options, config.use_static_metric_sources,
-                           config.use_metric_volume_time_sources,
-                           config.metric_time_derivative_step);
+        KitpOperator level_operator(eos, background_factory, dx, center, config);
 
         double time = restarting ? restart.time : 0.0;
         int steps = restarting ? restart.steps : 0;
@@ -1756,6 +2544,10 @@ int main(int argc, char *argv[])
             recovery_totals.add(
                 level_operator.recover_primitives(state, time));
         }
+        // Export the actual Sailfish minidisk initial pressure before the first
+        // evolution step applies the usual binary-potential isothermal reset.
+        if (restarting || config.initial_data != "minidisks" || config.num_z_cells > 1)
+            apply_kitp_thermal_reset(state, time, dx, center, config, eos);
 
         const std::string out_dir =
             config.output_dir.empty() ? default_output_dir()
@@ -1772,6 +2564,16 @@ int main(int argc, char *argv[])
         const std::string frame_dir =
             out_dir + "/leveldata_binary_pn_kitp_disk_frames";
         const std::string diagnostics_path = base + "_diagnostics.csv";
+        const std::string benchmark_diagnostics_path = base + "_benchmark_diagnostics.csv";
+        write_benchmark_diagnostics(benchmark_diagnostics_path, state, time, dx,
+                                    center, config, restarting && file_exists(benchmark_diagnostics_path));
+        if (!restarting)
+        {
+            write_slice_csv(base + "_initial_slice_" + rank_suffix() + ".csv",
+                            state, background_factory, time, dx, center,
+                            config.num_z_cells / 2);
+            write_3d_projections(base + "_initial", state, time, dx, center, config);
+        }
 
         const bool append_existing_diagnostics =
             restarting && file_exists(diagnostics_path);
@@ -1814,6 +2616,8 @@ int main(int argc, char *argv[])
 
         int last_checkpoint_step = restarting ? steps : -1;
         auto write_scheduled_output = [&]() {
+            write_benchmark_diagnostics(benchmark_diagnostics_path, state, time, dx,
+                                        center, config, true);
             const Diagnostics diagnostics = compute_diagnostics(
                 state, background_factory, time, dx, center, atmosphere,
                 recovery_totals);
@@ -1827,6 +2631,9 @@ int main(int argc, char *argv[])
                 ++frame_index;
             }
             last_diagnostics_time = time;
+            if (is_io_rank())
+                std::cout << "step=" << steps << " orbits=" <<
+                    time * binary_angular_velocity(config) / (2.0*std::acos(-1.0)) << std::endl;
             do
             {
                 next_output_time += config.output_interval;
@@ -1851,6 +2658,7 @@ int main(int argc, char *argv[])
         {
             recovery_totals.add(
                 level_operator.recover_primitives(state, time));
+            apply_kitp_thermal_reset(state, time, dx, center, config, eos);
             const double stable_dt = level_operator.compute_stable_dt(
                 state, domain_box, inverse_dx_U, config.cfl, time);
             if (!std::isfinite(stable_dt) || stable_dt <= 0.0)
@@ -1858,6 +2666,8 @@ int main(int argc, char *argv[])
 
             double dt = std::min(std::min(stable_dt, config.max_dt),
                                  config.final_time - time);
+            if (config.kinematic_viscosity > 0.0)
+                dt = std::min(dt, kitp_viscous_timestep(dx, config));
             if (next_output_time > time + 1.0e-14)
                 dt = std::min(dt, next_output_time - time);
             if (next_checkpoint_time > time + 1.0e-14)
@@ -1883,11 +2693,12 @@ int main(int argc, char *argv[])
 
             advance_kitp_ssprk2(level_operator, state, domain, inverse_dx_U,
                                 time, dt, dx, center, config, eos,
-                                atmosphere);
+                                atmosphere, recovery_totals);
             time += dt;
             ++steps;
             recovery_totals.add(
                 level_operator.recover_primitives(state, time));
+            apply_kitp_thermal_reset(state, time, dx, center, config, eos);
             if (!leveldata_state_is_finite(state))
                 throw std::runtime_error("state became non-finite");
 
@@ -1897,9 +2708,16 @@ int main(int argc, char *argv[])
                 write_scheduled_checkpoint();
         }
 
+        // Include the true endpoint even when cadence accumulation misses it.
+        if (config.initial_data == "minidisks" && config.write_density_frames &&
+            time > last_diagnostics_time + 1.0e-14)
+            write_scheduled_output();
         const Diagnostics final_diagnostics = compute_diagnostics(
             state, background_factory, time, dx, center, atmosphere,
             recovery_totals);
+        if (std::abs(last_diagnostics_time - time) > 1.0e-12)
+            write_benchmark_diagnostics(benchmark_diagnostics_path, state, time, dx,
+                                        center, config, true);
         if (std::abs(last_diagnostics_time - time) > 1.0e-12 &&
             is_io_rank())
             append_diagnostics(diagnostics_csv, steps, time,
@@ -1927,12 +2745,34 @@ int main(int argc, char *argv[])
 
         write_slice_csv(final_slice_path(base), state, background_factory,
                         time, dx, center, config.num_z_cells / 2);
+        write_3d_projections(base + "_final", state, time, dx, center, config);
+        if (config.benchmark != "legacy" && config.num_z_cells != 1)
+        {
+            double changes[2] = {level_operator.added_D, level_operator.removed_D};
+            double max_D = level_operator.max_changed_D;
+#ifdef CH_MPI
+            MPI_Allreduce(MPI_IN_PLACE, changes, 2, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+            MPI_Allreduce(MPI_IN_PLACE, &max_D, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
+#endif
+            if (is_io_rank())
+            {
+                std::ofstream audit(base + "_floor_audit.txt");
+                if (!audit) throw std::runtime_error("could not write floor audit");
+                audit << std::setprecision(17)
+                      << "scope since_process_start_including_RK_stages\n"
+                      << "added_mass " << changes[0]*dx*dx*dx << '\n'
+                      << "removed_mass " << changes[1]*dx*dx*dx << '\n'
+                      << "added_mass_fraction " << changes[0]*dx*dx*dx/initial_diagnostics.mass << '\n'
+                      << "max_changed_D_in_floor_units " << max_D/config.rho_floor << '\n';
+            }
+        }
         synchronize_ranks();
 
         if (!std::isfinite(final_diagnostics.max_rho) ||
             final_diagnostics.max_rho <= config.rho_floor)
             throw std::runtime_error("KITP disk density became invalid");
-        if (final_diagnostics.disk_mass <
+        // Isolated minidisks can drain through sinks and open boundaries.
+        if (config.initial_data != "minidisks" && final_diagnostics.disk_mass <
             0.25 * initial_diagnostics.disk_mass)
             throw std::runtime_error("KITP disk lost too much mass");
         if (final_diagnostics.max_velocity >
@@ -1976,3 +2816,4 @@ int main(int argc, char *argv[])
 
     return finish(0);
 }
+#endif

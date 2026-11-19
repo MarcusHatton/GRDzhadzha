@@ -39,8 +39,8 @@ Conserved<data_t> add_scaled(const Conserved<data_t> &state,
 
 template <class data_t>
 Conserved<data_t> compute_flux_divergence(
-    const std::array<Flux<data_t>, CH_SPACEDIM> &flux_hi,
-    const std::array<Flux<data_t>, CH_SPACEDIM> &flux_lo,
+    const std::array<Flux<data_t>, fluid_dimension> &flux_hi,
+    const std::array<Flux<data_t>, fluid_dimension> &flux_lo,
     const Tensor<1, data_t> &inverse_dx_U)
 {
     Conserved<data_t> rhs = zero_conserved<data_t>();

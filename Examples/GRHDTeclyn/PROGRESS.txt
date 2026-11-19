@@ -1,0 +1,113 @@
+GRTeclyn GRHD development progress
+================================
+Updated: 2026-11-18
+
+Verified baseline
+-----------------
+Single-level CPU AMReX adapter, evolved CCZ4 plus densitized GRHD.
+13 original regression cases passed; exact restart checks passed.
+Michel spherical accretion and rotating Schwarzschild torus are implemented.
+The 64x64x32 evolved torus reached t=5M (0.03517 orbits) without fluid floor
+resets or recovery failures. R90 changed 0.03697%, thickness 1.605%.
+The coarse evolved torus failed near the held interior after t=1.9M;
+halving dt did not cure it. The coarse fixed-metric control passed to t=5M.
+This is NOT a long-term validation of horizon accretion or binary evolution.
+
+Evidence
+--------
+Detailed methods/results: PORTING_NOTES.txt in this directory.
+Run root: /scratch/mjhatto/GRTeclyn/output/grhd_torus_20261118_a
+Final image: evolved64_t5/torus_density.png under that root.
+Final checkpoint: evolved64_t5/checkpoints/chk00069 under that root.
+Additional checks:
+  /scratch/mjhatto/GRTeclyn/output/validation/grhd_torus_final_checks_20261118_a
+
+Current work
+------------
+User requested incremental saving and then KITP or minidisks for comparison.
+Completed: immutable source baseline, checksummed and verified on readback.
+Completed: geometry-independent KITPProfile.hpp plus standalone C++ checks.
+The checks cover the supplied cavity/velocity equations, the origin, finite
+outer cutoff, invalid parameters, and column-normalized vertical profiles
+with 1, 2, 13 and 32 cells, including unresolved thin disks.
+That previous snapshot contains initial-profile preparation only. The new
+binary_kitp mode below now passes a fine-grid 0.1M startup; longer tests pending.
+Prefer KITP first: initial cavity avoids placing dense gas beside punctures.
+Existing GRDzhadzha comparison: prescribed circular orbit, a/M=1000 in the
+minidisks run script, explicit sinks and thermal treatment. Native GRTeclyn
+BinaryBH uses evolving punctures. These are not interchangeable experiments.
+User confirmed evolved NR binary as the next target. No prescribed orbit.
+Implemented: TwoPunctures vacuum initial metric, moving-puncture
+gauge with CCZ4 plus dilute KITP fluid, metric-only Sommerfeld boundaries,
+outflow fluid ghosts, mass/constraint diagnostics, and restart signature.
+Fine-grid startup reached 0.1M. Uniform-grid startup does not resolve BH
+horizons and must not be presented as a production accretion comparison.
+TwoPunctures dependency: output/build_dependencies/TwoPunctures,
+commit 6f3cdf37f4b7f4e3fc48e55ff78c503d86fd8899.
+Build attempts a/b exposed the global CH_SPACEDIM backend-selection flag and
+its stale copy in generated AMReX_Config.H. Removed the global flag, replaced
+shared fluid array extents with fluid_dimension, and regenerated only the
+TwoPunctures build configuration. Build c passed. Binary unit tests passed,
+including fluid initialization/recovery and metric-only Sommerfeld boundaries.
+The TP solver converged to residual 6.089545e-12, total ADM mass 1.0102268445
+for bare mass sum 1. Startup evolution FAILED near a puncture on the coarse
+64x64x32 grid: reducing dt from 0.075 to 0.015 did not cure it (reached t=0.03
+before recovery failure). No reset/floor workaround was applied. The 96x96x48
+control reached 0.1M with no fluid resets/recovery failures, initial column
+relative error 1.66e-14 and outer-flux mass-budget residual 4.19e-11.
+Added recovery failure details and rebuilt successfully (build d).
+Logs: /scratch/mjhatto/GRTeclyn/output/logs/binary_kitp_build_20261118*.log
+Evidence: /scratch/mjhatto/GRTeclyn/output/validation/binary_kitp_20261118_a
+New default is 96x96x48; coarse failure is NOT resolved or hidden. Its optional
+validator control remains available. Fine-grid 0.1M startup and full-state
+restart passed (maximum absolute state difference zero). Changed-disk restart
+and frozen-metric configurations were rejected as intended. Bounded t=1M
+continuation FAILED after the completed 0.75M checkpoint, near a puncture.
+Failure state has positive f(p_floor), i.e. no positive-pressure recovery,
+not an iterative convergence timeout. There were no resets before failure.
+Smaller-dt restart control (dt=0.01 versus 0.05) also failed in the same
+cell after completing t=0.77M. The failure is not cured by this dt reduction.
+All 13 original adapter regressions passed with the new TP-enabled executable.
+The legacy Chombo-backed shared-kernel test rebuilt and passed too.
+New validation root: binary_kitp_20261118_b.
+Last saved images: fine96_continued/binary_kitp_density.png and
+fine96_continued/binary_kitp_slices.png; checkpoint chk00015 at 0.75M.
+The small-dt diagnostic also saved chk00017 at 0.77M. Both failed continuations
+are explicitly recorded in completed_state_audit.json. The validator has now
+been corrected to record assertion failures as failed, not checking; the old
+results.json from the already-running process is preserved unmodified.
+Regression results: validation/binary_kitp_port_regression_20261118_a/results.json
+Legacy logs: logs/binary_kitp_legacy_build_20261118_b.log and
+logs/binary_kitp_legacy_test_20261118_a.log under the GRTeclyn output root.
+
+Outstanding requirements
+------------------------
+The KITP profile/velocity/temperature integration and full-grid columns pass
+startup checks. Diagnose and fix the near-puncture positivity failure.
+Do not label this as a successful 1M or orbital run. Audit binary
+metric convergence, outer boundaries, and BH interiors before orbital tests.
+No conservative multi-level hydro AMR or GPU support is implemented yet.
+Do not submit long production binaries before the short validation gates.
+No Slurm job submission, cancellation, GitHub push, or unrelated cleanup is
+authorized by this progress log. Existing dirty files are preserved.
+
+Persistence
+-----------
+Edit this log at each completed milestone, including failures and paths.
+snapshot_progress.py creates immutable, checksummed source archives in a new
+directory. Run it before/after substantial changes. These are local snapshots,
+not an off-filesystem backup or a GitHub push. Simulation checkpointing remains
+separate; source snapshots omit binaries, build trees, and simulation data.
+
+Milestones saved on 2026-11-18
+----------------------------
+Baseline snapshot:
+  /scratch/mjhatto/GRTeclyn/output/source_snapshots/20261118_torus_verified_pre_binary
+KITP profile milestone snapshot destination:
+  /scratch/mjhatto/GRTeclyn/output/source_snapshots/20261118_kitp_profile_preparation
+Each snapshot is valid only when its COMPLETE marker exists and its archive
+hash matches manifest.json. The manifest includes per-file SHA-256 hashes.
+Final binary integration snapshot (includes documented continuation failure):
+  /scratch/mjhatto/GRTeclyn/output/source_snapshots/20261118_binary_startup_with_documented_failure
+Standalone profile validation log destination:
+  /scratch/mjhatto/GRTeclyn/output/validation/kitp_profile_20261118_a/result.log

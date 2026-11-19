@@ -1,0 +1,30 @@
+# Small periodic FLRW test with self-consistent fluid/CCZ4 coupling.
+grteclyn.output_path = /scratch/mjhatto/GRTeclyn/output/grhd_periodic_test
+amr.verbose = 0
+amr.n_cell = 16 16 16
+geometry.prob_extent = 1 1 1
+geometry.is_periodic = 1 1 1
+amr.max_level = 0
+amr.max_grid_size = 8
+amr.blocking_factor = 8
+amr.regrid_int = -1
+amr.check_int = 4
+amr.plot_int = 4
+amr.derive_plot_vars = NONE
+evolution.max_steps = 8
+evolution.stop_time = 0.1
+evolution.dt_multiplier = 0.2
+evolution.spatial_derivative_order = 4
+evolution.sigma = 0.1
+evolution.nan_check = true
+# Proper-time FLRW slicing: no lapse/shift driving.
+gauge.lapse_coeff = 0.0
+gauge.shift_Gamma_coeff = 0.0
+hydro.problem = flrw
+hydro.evolve_metric = true
+hydro.G_Newton = 1.0
+hydro.hubble = 0.01
+hydro.gamma = 1.6666666666666667
+hydro.cfl = 0.25
+hydro.rho_floor = 1.e-12
+hydro.pressure_floor = 1.e-14

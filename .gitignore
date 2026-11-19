@@ -28,6 +28,7 @@ ipo_out.optrpt
 # Local generated run artifacts
 /output/
 *.orig
+__pycache__/
 
 Examples/*/output*/
 Tests/*/output*/

@@ -561,7 +561,8 @@ template void GRHD::compute_leveldata_flux_rhs_from_fixed_background<
     double dx, const std::array<double, CH_SPACEDIM> &center,
     const GRHD::AtmosphereOptions &atmosphere, double limiter_theta,
     bool use_reconstruction, bool use_static_metric_sources,
-    const GRHD::RecoveryOptions &recovery_options);
+    const GRHD::RecoveryOptions &recovery_options,
+    const std::array<bool, CH_SPACEDIM> &no_inflow);
 
 template class GRHD::FixedBGLevelDataFiniteVolumeOperator<IdealGasEOS,
                                                           KerrSchild>;

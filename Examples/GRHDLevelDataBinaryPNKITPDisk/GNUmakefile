@@ -9,7 +9,7 @@
 
 GRDZHADZHA_SOURCE = ../../Source
 
-ebase := Main_GRHDLevelDataBinaryPNKITPDisk
+ebase := Main_GRHDLevelDataBinaryPNKITPDisk KITPBenchmarkTest MinidiskBoundaryAudit
 
 LibNames := BoxTools
 

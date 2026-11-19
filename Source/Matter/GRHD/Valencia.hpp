@@ -8,7 +8,7 @@
 
 #include "DimensionDefinitions.hpp"
 #include "GRHDVars.hpp"
-#include "TensorAlgebra.hpp"
+#include "FluidMath.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -20,6 +20,7 @@ struct RecoveryOptions
     double tolerance = 1.0e-12;
     double pressure_floor = 1.0e-12;
     double max_velocity_squared = 1.0 - 1.0e-12;
+    bool density_scaled_tolerance = false;
 };
 
 template <class data_t> struct RecoveryResult
@@ -123,6 +124,10 @@ recover_primitive(const Conserved<double> &conserved, const eos_t &eos,
     if (conserved.D <= 0.0)
         return result;
 
+    const double tolerance = options.tolerance *
+        (options.density_scaled_tolerance
+             ? std::max(conserved.D, std::abs(conserved.tau)) : 1.0);
+
     const double gamma = eos.adiabatic_index();
     const double S_squared = TensorAlgebra::compute_dot_product(
         conserved.S_L, conserved.S_L, spatial_metric_UU);
@@ -132,7 +137,7 @@ recover_primitive(const Conserved<double> &conserved, const eos_t &eos,
         lower, conserved.D, conserved.tau, S_squared, gamma,
         options.max_velocity_squared);
 
-    if (f_lower >= 0.0 && std::abs(f_lower) > options.tolerance)
+    if (f_lower >= 0.0 && std::abs(f_lower) > tolerance)
         return result;
 
 
@@ -160,7 +165,7 @@ recover_primitive(const Conserved<double> &conserved, const eos_t &eos,
     }
 
     double pressure =
-        (std::abs(f_lower) <= options.tolerance)
+        (std::abs(f_lower) <= tolerance)
             ? lower
             : std::min(std::max(conserved.tau * (gamma - 1.0), lower), upper);
     double residual = detail::pressure_residual(
@@ -170,7 +175,7 @@ recover_primitive(const Conserved<double> &conserved, const eos_t &eos,
     for (int iter = 0; iter < options.max_iterations; ++iter)
     {
         result.iterations = iter + 1;
-        if (std::abs(residual) < options.tolerance)
+        if (std::abs(residual) < tolerance)
             break;
 
         if (f_lower < 0.0)
@@ -198,7 +203,7 @@ recover_primitive(const Conserved<double> &conserved, const eos_t &eos,
     }
 
     result.residual = residual;
-    if (std::abs(residual) >= options.tolerance)
+    if (std::abs(residual) >= tolerance)
         return result;
 
     const double energy_plus_pressure = conserved.tau + conserved.D + pressure;

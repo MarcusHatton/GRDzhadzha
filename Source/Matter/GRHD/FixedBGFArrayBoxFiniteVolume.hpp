@@ -183,17 +183,35 @@ Flux<double> compute_farraybox_muscl_hlle_flux_from_fixed_background(
     const IntVect &left_iv, int direction, double dx,
     const std::array<double, CH_SPACEDIM> &center,
     const AtmosphereOptions &atmosphere = AtmosphereOptions(),
-    bool use_reconstruction = true)
+    bool use_reconstruction = true,
+    const ProblemDomain *domain = nullptr, bool no_inflow = false)
 {
     const IntVect right_iv = left_iv + direction_offset(direction);
     const auto geometry = average_geometry(
         load_fixed_background_geometry(background, left_iv, dx, center),
         load_fixed_background_geometry(background, right_iv, dx, center));
-    return compute_muscl_hlle_flux(
+    auto flux = compute_muscl_hlle_flux(
         load_primitive(primitives, left_iv), load_primitive(primitives, right_iv),
         load_primitive(slopes, left_iv), load_primitive(slopes, right_iv), eos,
         geometry.spatial_metric_LL, geometry.spatial_metric_UU, direction,
         geometry.lapse, geometry.shift_U, atmosphere, use_reconstruction);
+    if (no_inflow && domain && !domain->isPeriodic(direction))
+    {
+        const auto &box = domain->domainBox();
+        const bool lower = left_iv[direction] == box.smallEnd(direction) - 1;
+        const bool upper = left_iv[direction] == box.bigEnd(direction);
+        if ((lower && flux.D > 0.0) || (upper && flux.D < 0.0))
+        {
+            // A closed diode retains pressure traction but admits no advected
+            // mass or momentum. Pressure work is p*beta^n at a fixed face.
+            const auto inside = load_primitive(primitives, lower ? right_iv : left_iv);
+            flux.D = 0.0;
+            flux.tau = inside.pressure * geometry.shift_U[direction];
+            FOR(i) { flux.S_L[i] = 0.0; }
+            flux.S_L[direction] = geometry.lapse * inside.pressure;
+        }
+    }
+    return flux;
 }
 
 template <class eos_t, class background_t>
@@ -205,7 +223,8 @@ void compute_directional_flux_rhs_from_fixed_background(
     const std::array<double, CH_SPACEDIM> &center,
     const AtmosphereOptions &atmosphere = AtmosphereOptions(),
     double limiter_theta = 1.5, bool use_reconstruction = true,
-    const RecoveryOptions &recovery_options = RecoveryOptions())
+    const RecoveryOptions &recovery_options = RecoveryOptions(),
+    bool no_inflow = false)
 {
     fill_conserved_outflow_boundaries_from_fixed_background(
         state, interior_box, ghosted_box, domain, background, eos, dx,
@@ -233,11 +252,11 @@ void compute_directional_flux_rhs_from_fixed_background(
         const auto flux_hi =
             compute_farraybox_muscl_hlle_flux_from_fixed_background(
                 primitives, slopes, background, eos, iv, direction, dx,
-                center, atmosphere, use_reconstruction);
+                center, atmosphere, use_reconstruction, &domain, no_inflow);
         const auto flux_lo =
             compute_farraybox_muscl_hlle_flux_from_fixed_background(
                 primitives, slopes, background, eos, iv - offset, direction,
-                dx, center, atmosphere, use_reconstruction);
+                dx, center, atmosphere, use_reconstruction, &domain, no_inflow);
 
         Conserved<double> cell_rhs = zero_conserved<double>();
         cell_rhs.D = -inverse_dx * (flux_hi.D - flux_lo.D);
@@ -305,7 +324,8 @@ void compute_leveldata_directional_flux_rhs_from_fixed_background(
     const std::array<double, CH_SPACEDIM> &center,
     const AtmosphereOptions &atmosphere = AtmosphereOptions(),
     double limiter_theta = 1.5, bool use_reconstruction = true,
-    const RecoveryOptions &recovery_options = RecoveryOptions())
+    const RecoveryOptions &recovery_options = RecoveryOptions(),
+    bool no_inflow = false)
 {
     state.exchange();
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
@@ -315,7 +335,7 @@ void compute_leveldata_directional_flux_rhs_from_fixed_background(
         compute_directional_flux_rhs_from_fixed_background(
             rhs[dit], state[dit], grids[dit], state[dit].box(), domain,
             background, eos, direction, inverse_dx, dx, center, atmosphere,
-            limiter_theta, use_reconstruction, recovery_options);
+            limiter_theta, use_reconstruction, recovery_options, no_inflow);
     }
 }
 
@@ -328,7 +348,8 @@ void compute_leveldata_flux_rhs_from_fixed_background(
     const AtmosphereOptions &atmosphere = AtmosphereOptions(),
     double limiter_theta = 1.5, bool use_reconstruction = true,
     bool use_static_metric_sources = true,
-    const RecoveryOptions &recovery_options = RecoveryOptions())
+    const RecoveryOptions &recovery_options = RecoveryOptions(),
+    const std::array<bool, CH_SPACEDIM> &no_inflow = {})
 {
     const DisjointBoxLayout &grids = state.disjointBoxLayout();
     DataIterator dit = grids.dataIterator();
@@ -341,7 +362,7 @@ void compute_leveldata_flux_rhs_from_fixed_background(
         compute_leveldata_directional_flux_rhs_from_fixed_background(
             directional_rhs, state, domain, background, eos, direction,
             inverse_dx_U[direction], dx, center, atmosphere, limiter_theta,
-            use_reconstruction, recovery_options);
+            use_reconstruction, recovery_options, no_inflow[direction]);
 
         DataIterator add_dit = grids.dataIterator();
         for (add_dit.begin(); add_dit.ok(); ++add_dit)
@@ -687,7 +708,8 @@ class TimeDependentFixedBGLevelDataFiniteVolumeOperator
         const RecoveryOptions &a_recovery_options = RecoveryOptions(),
         bool a_use_static_metric_sources = true,
         bool a_use_metric_volume_time_sources = true,
-        double a_metric_time_derivative_step = 1.0e-3)
+        double a_metric_time_derivative_step = 1.0e-3,
+        const std::array<bool, CH_SPACEDIM> &a_no_inflow = {})
         : m_eos(a_eos), m_background_factory(a_background_factory),
           m_dx(a_dx), m_center(a_center), m_atmosphere(a_atmosphere),
           m_limiter_theta(a_limiter_theta),
@@ -695,7 +717,8 @@ class TimeDependentFixedBGLevelDataFiniteVolumeOperator
           m_recovery_options(a_recovery_options),
           m_use_static_metric_sources(a_use_static_metric_sources),
           m_use_metric_volume_time_sources(a_use_metric_volume_time_sources),
-          m_metric_time_derivative_step(a_metric_time_derivative_step)
+          m_metric_time_derivative_step(a_metric_time_derivative_step),
+          m_no_inflow(a_no_inflow)
     {
     }
 
@@ -709,7 +732,7 @@ class TimeDependentFixedBGLevelDataFiniteVolumeOperator
             rhs, state, domain, background, m_eos, inverse_dx_U, m_dx,
             m_center, m_atmosphere, m_limiter_theta,
             m_use_reconstruction, m_use_static_metric_sources,
-            m_recovery_options);
+            m_recovery_options, m_no_inflow);
 
         if (m_use_metric_volume_time_sources)
         {
@@ -827,6 +850,7 @@ class TimeDependentFixedBGLevelDataFiniteVolumeOperator
     bool m_use_static_metric_sources;
     bool m_use_metric_volume_time_sources;
     double m_metric_time_derivative_step;
+    std::array<bool, CH_SPACEDIM> m_no_inflow;
 };
 
 } // namespace GRHD

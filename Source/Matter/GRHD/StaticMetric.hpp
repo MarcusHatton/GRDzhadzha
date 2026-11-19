@@ -8,7 +8,7 @@
 
 #include "DimensionDefinitions.hpp"
 #include "FiniteVolume.hpp"
-#include "TensorAlgebra.hpp"
+#include "FluidMath.hpp"
 #include "Valencia.hpp"
 #include <array>
 #include <cmath>
@@ -80,7 +80,7 @@ template <class data_t> struct StaticMetricDerivatives
 {
     Tensor<1, data_t> lapse;
     Tensor<1, data_t> log_sqrt_det_spatial_metric;
-    std::array<Tensor<2, data_t>, CH_SPACEDIM> spatial_metric_LL;
+    std::array<Tensor<2, data_t>, fluid_dimension> spatial_metric_LL;
     Tensor<2, data_t> shift_U;
 
     StaticMetricDerivatives()
@@ -229,7 +229,7 @@ Conserved<data_t> compute_static_metric_source_terms(
         momentum_U[i] += geometry.spatial_metric_UU[i][j] * conserved.S_L[j];
     }
 
-    std::array<Flux<data_t>, CH_SPACEDIM> cell_fluxes;
+    std::array<Flux<data_t>, fluid_dimension> cell_fluxes;
     FOR(direction)
     {
         cell_fluxes[direction] = compute_flux(
