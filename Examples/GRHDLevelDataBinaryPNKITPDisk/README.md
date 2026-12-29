@@ -622,3 +622,420 @@ The width-`12a` box and zero-gradient outer boundaries also need a domain-size
 test before long-time conclusions. The normalized density is arbitrary for
 this non-self-gravitating prescribed metric and must not be copied unchanged
 into an Einstein-equation evolution.
+
+## Matched planar minidisk comparison (2026-11-19)
+
+The completed GRHD `160^2`, `2.5a`-wide, ten-orbit run can be reused as the
+reference for a cheap Newtonian run. `sailfish_minidisks_matched.cfg` matches
+its equal-mass circular orbit, initial disk/atmosphere, thermal prescription,
+domain, cell centers, softening, and sink kernel in binary units:
+
+| Parameter | GRHD reference / matched Sailfish | Existing `sink_1.0M_Cart` |
+| --- | --- | --- |
+| Cells | 160 x 160 | 800 x 800, except the inconsistent one-orbit product |
+| Full box width | 2.5a | 2a |
+| dx/a | 0.015625 | 0.0025 |
+| Initial disk radius | 0.3a | 0.3a |
+| Mach parameter | 10 | 10 |
+| Viscosity | zero | zero |
+| Gravity softening | 0.05a | 0.0025a |
+| Sink radius | 0.05a | 0.05a |
+| Sink rate / Omega_bin | 10 | 3162.27766 |
+| Sink exponent | 4 | 6 |
+| Outer boundary | no-inflow diode | analytic-model ghost states (`bc=inflow`) |
+
+Sailfish uses `sink_rate` as an inverse code time, despite its configuration
+comment, and `sink_size` multiplies each body mass. Positive `rsoft` multiplies
+dx; negative `rsoft` multiplies each body mass with the opposite sign. With
+`G=M=a=1`, matched settings are `sink_size=0.1`, `sink_rate=10`, `rsoft=-0.1`.
+The GRHD metric remains at `M/a=0.001`, so this is a weak-field comparison.
+
+The old Sailfish folder contains a mismatched `prods.0010.h5`: its `dx=0.01`,
+`rout=0.2`, `sink_rate=50`, and `bc=outflow` differ from the other 100 products.
+Do not interpret all 101 files as a single trajectory. The saved preliminary
+figure uses only the consistent 0, 2, 5, and 10-orbit products. Its smaller
+Sailfish disks do not isolate relativistic effects because of the table above.
+
+`sailfish_minidisks_diode.patch` adds an opt-in `bc=diode` to an isolated copy
+of `/home/mjhatto/sailfish-v0.8/src/sailfish.cpp`, SHA256
+`ef7c73cb63d14eac42fd4981a43ab45899e3bfc4fe9a87276863b61913c15fc0`.
+It copies boundary primitives and suppresses inward numerical mass flux while
+retaining pressure traction, in both the update and diagnostic flux routine.
+This option is for this fixed, inviscid Cartesian benchmark; it is not a
+general moving-mesh boundary implementation. The home Sailfish source is
+unchanged. `SailfishDiodeTest.cpp` checks all four faces, outward flow, and
+agreement of the actual update with the integrated boundary mass flux.
+
+The prepared bundle is `output/minidisks_sailfish_comparison_20261119`.
+It contains the frozen source and executable, configuration, GRHD initial
+metadata and frame manifest, scripts, checksums, and smoke-test outputs.
+`build_sailfish_minidisks.sh BUNDLE` builds the isolated source and runs the
+boundary tests. To reconstruct the source copy, copy the exact original to
+`BUNDLE/source/sailfish.cpp` and apply the patch with `patch -p1` there.
+Do not apply this patch to the main Sailfish checkout automatically.
+
+The 0.1-orbit smoke run took 14.57 seconds on one CPU and reached 0.1001646
+orbits. Initial primitive agreement with the actual GRHD initial slices:
+density relative error `1.2e-14`, pressure relative error `8.9e-8`, and maximum
+absolute transport-velocity error `2.2e-12` in `a*Omega` units. The raw initial
+checkpoint is used for pressure: Sailfish's product exporter already applies
+the binary-potential thermal reset even at t=0. The full ten-orbit runtime is
+provisionally tens of minutes, not a new multi-hour GRHD evolution; this is
+an early-time extrapolation, not a guarantee.
+
+`run_sailfish_minidisks.slurm BUNDLE` requests one CPU, 8 GB and a six-hour
+cap. Submission requires review. The runner refuses changed input checksums
+and existing run directories, checks the final physical time independently
+of Sailfish's exit code, validates every saved density/pressure/velocity
+field, and creates the matched comparison plots. It writes products every
+0.1 orbit and checkpoints every orbit. Following user approval, this bundle
+was submitted as job `21242368`; its `submission.json` records the request.
+
+`compare_minidisks.py` checks units, Cartesian grid ordering, actual binary
+phase, selected-product configuration consistency, and snapshot-time offsets.
+It does not interpolate either native grid or silently rescale each image.
+All density panels use magma and log10 limits [-3, 0.5]. Diagnostics are
+primitive-density integrals over the common coordinate box, the radius
+enclosing 90% of that integral measured from the nearest BH, and profiles
+around the nearest BH. They are not conserved GR rest-mass or accretion budgets.
+
+Remaining method differences are intentional: Newtonian versus PN-GR gravity,
+GR primitive recovery/floor resets, and explicit RK2 Sailfish sinks versus
+exponential split GRHD sinks. Both use the same continuous removal kernel.
+Sailfish `check_type=none` retains its native recovery behavior; configured
+floors are inactive, whereas GRHD applies its existing floors. These are not
+bitwise-identical algorithms, and attractive images do not establish converged
+accretion rates. `test_compare_minidisks.py` tests orientation, integral
+normalization, invalid units, and invalid density rejection.
+
+## Spiral transport investigation (2026-11-20)
+
+For future Newtonian production work, use the rebuilt
+`/scratch/mjhatto/sailfish-v0.8/bin/sailfish_gpu`, not the isolated serial
+comparison executable. Its SHA256 is
+`f0339614880bf19929216d2a99520716a8ada3b12aaefcf5f2e907dcf498f783`;
+the home `bin/sailfish_gpu` has identical bytes. The recent log
+`/scratch/mjhatto/sailfish-v0.8/slurms/slurm-21287672.out` reports about 1300
+Mzps. This is observed timestep throughput for that workload, not a runtime
+prediction for small grids, frequent I/O, or different sink parameters.
+The latest inspected stock source has no `bc=diode`; the frozen matched
+configuration is not a drop-in input for that executable. Reproducing that
+boundary on GPU requires a separately tested build using the current optimized
+Sailfish/Vapor tree and the isolated boundary patch. Do not silently substitute
+`outflow` for `diode`, or overwrite the original executable/reference bundle.
+
+`audit_minidisk_sinks.py` reads small HDF5 metadata/time-series datasets, without
+loading full grids, and records actual sink radii, softening, resolution,
+configuration groups, and missing runs. Initial, pre-restoration audit:
+`output/minidisks_spiral_audit_20261120/validated_inventory/inventory.csv`.
+The directory names are not physical sink radii: the implemented radius is
+`sink_size*m_i`. With `M=1`, `q=1`, `a=10`, the settings 0.1, 0.5, 1, and 2
+correspond to `rs/a = 0.005, 0.025, 0.05, 0.1`.
+
+There is a controlled set of four `prods.0010.h5` snapshots at one orbit in
+`sink_0.1M_Cart`, `sink_0.5M_Cart`, `sink_1.0M_Cart`, `sink_2.0M_Cart`.
+All saved scalar/array configuration datasets match except `sink_size` and
+`outdir`: 2000^2, dx/a=0.001, rout/a=0.2, Mach=10, no viscosity, sink_shape=6,
+sink_rate/Omega=1581.14, epsilon/a=0.001, and the stock `outflow` boundary.
+At that initial audit, the 1.0 snapshot was a foreign snapshot in the otherwise
+different ten-orbit directory; it is valid in this matched snapshot sequence,
+not in the earlier time history.
+
+`minidisk_spiral_profiles.py` computes each disk in its translating BH frame,
+with density-weighted annular mean velocities subtracted. Definitions:
+
+```
+W_rphi = <Sigma vr vphi> - <Sigma vr><Sigma vphi>/<Sigma>
+alpha_R = W_rphi / <p>
+Mdot_in = -2*pi*r*<Sigma vr>
+A2 = |<Sigma exp(-2i phi)>| / <Sigma>
+```
+
+Plots average the two disks and show stresses/fluxes only outside
+`max(4 dx, 1.5 rs)`. CSVs retain individual disk profiles. These are cell-centred
+annular estimates, not exact numerical face fluxes; `alpha_R` is an instantaneous
+stress proxy, not automatically irreversible shock dissipation or a calibrated
+viscosity. Density-weighted means remove mean-flow advection, not all eccentric
+or other non-spiral motions. For the Keplerian convention `nu=alpha_nu*c_iso^2/Omega`,
+a local viscous stress would give `alpha_nu=(2/3)*alpha_R`; keep conventions explicit.
+Do not infer a pitch angle or a shock jump from A2 alone.
+
+The resulting `profiles/spiral_profiles_1orbit.png` shows an inner density
+excess in the smallest-sink disk and similar stress profiles at common radii
+outside the sinks. This is consistent with, but does not establish, the proposed
+inner transport bottleneck. Some radii have outward instantaneous mass flux;
+a steady-state accretion formula is not justified by this snapshot.
+
+Pre-restoration inventory (superseded for the four restored settings below):
+
+- Full histories for the matched 0.1, 0.5, 1.0, and 2.0 settings above; only
+  one-orbit snapshots remain for 0.1, 0.5, and 2.0. Restore the matching 1.0
+  run into a new directory, not over the existing different run.
+- `sink_0.01M_Cart`, `sink_0.05M_Cart`, `sink_1.5M_Cart`, `sink_2.5M_Cart`,
+  `sink_3.0M_Cart`, and `no_sink` are empty locally. Confirm their actual
+  parameters after restoration, rather than assigning settings from names.
+- The 0.3 HR history reaches eight orbits; its reduced NPZ only reaches 3.3.
+  Its initial product omits recovery/floor metadata present in later files.
+  This is a schema difference, not evidence that floor values actually changed.
+- A latest checkpoint with the full time series plus selected late products
+  containing density, pressure, velocities, coordinates, and binary positions
+  is enough for an initial analysis; all raw outputs need not be transferred.
+
+The local `scripts/mass_loss.py` fits total grid mass to an exponential and
+then fits the decay coefficient against caller-supplied sink labels. It is
+not itself a stress-alpha measurement. It uses different time windows for
+some larger labels and labels time as M although these products use periods.
+Its integrated Mdot calculation also needs the physical reporting-time factor
+and each checkpoint's own time axis. These issues motivate an independent fit,
+not a conclusion that the user's previously obtained relation is wrong.
+In the inspected stock source, Cartesian `Mdot_outer_boundary` is hard-coded
+zero: it cannot close the mass budget or establish negligible outflow.
+
+Next measurements should separate sink removal, flux between BH-centred rings,
+outer-boundary loss, tidal torque, advective angular momentum, Reynolds stress,
+and time-dependent angular-momentum storage. Measure shock strength and pitch
+angle in the same annuli, and use actual thermal-reset/energy-budget diagnostics
+for dissipation: a locally isothermal model discards shock heating. Check
+resolution and sink-rate saturation at fixed physical softening. A kernel sink
+is not a hard inner edge; measure the depleted edge rather than equating it to rs.
+Fit exponential and power-law radius dependences over common late-time windows,
+with time-correlated uncertainty estimates, without assuming either law first.
+
+The current GRHD match at M/a=0.001 and epsilon=0.05a is a weak-field control.
+Varying M/a at fixed dimensionless hydro/sink parameters can probe weak-field
+corrections, within the validity of the prescribed softened PN metric. It does
+not establish horizon/ISCO/plunging-region physics. Strong-field wave studies
+require a near-BH-valid metric and adequate radial resolution, not merely
+decreasing separation in `CircularBinaryPN`.
+
+Relevant primary references: [Ryan & MacFadyen (2017)](https://arxiv.org/abs/1611.00341)
+for relativistic minidisk shocks and stresses, and
+[Arzamasskiy & Rafikov (2018)](https://arxiv.org/abs/1710.01304) for wave angular
+momentum deposition, resolution requirements, and time-dependent budgets.
+These support the diagnostic strategy, not the proposed exponential sink-radius
+law. No new simulation was submitted during this audit.
+
+### Restored sink sweep diagnostics (2026-11-20)
+
+`compare_minidisk_sinks.py` produces the updated comparisons in
+`output/minidisks_spiral_audit_20261120/restored_comparison_validated/`:
+
+- `density_comparison.png`: four sink sizes at 1, 3, and 7 orbits;
+  magma, log10(Sigma/Sigma0) from -3 to 0.5 throughout.
+- `minidisk_zoom.png`: one-BH views at one orbit, resolving the spiral arms.
+- `mass_and_accretion.png`: grid mass, fractional sink rate, integrated sink
+  removal estimate, and mass-budget residual, with histories extending to
+  9, 7.5, 7.3, and 10 orbits for settings 0.1, 0.5, 1.0, and 2.0 respectively.
+- `sink_size_dependence.png`: common-window depletion and sink rates for
+  orbits 1-2 and 2-5, without assuming an exponential sink-radius law.
+- `spiral_profiles_averaged_early.png` and `spiral_profiles_averaged.png`:
+  density, Reynolds stress/pressure, inward advective flux, and m=2 density
+  amplitude over orbits 1-2 and 2-5. Six early snapshots and seven later ones
+  are averaged over both BHs with trapezoidal time weights. Shading is the
+  snapshot 16-84 percentile range, not statistical confidence intervals.
+- `rates.csv`, `history_sink_*.npz`, `mean_profiles_sink_*.csv`, and
+  `provenance.json`: reduced data, exact source paths, size/mtime stamps,
+  matched configurations, rejected files, and mass consistency checks.
+
+Configuration matching alone was insufficient during the restore. The newest
+0.1 and 1.0 checkpoints shared the canonical physical configuration but their
+time-series trajectories differed from the restored products. Their raw domain
+metadata was [1,10], versus [-10,10] for the matching products; this alone is
+not a physical domain difference, because the Cartesian constructor uses only
+the upper bound as the half-width. Integrating snapshot densities demonstrated
+the actual discrepancy. Checkpoints 0090 and 0073 respectively agree with the
+products' sample times and masses and are used instead. The 1.0 products
+0074-0100 still have explicitly different setup parameters and are excluded.
+The preliminary `restored_comparison_v2` plots are superseded: do not use their
+history associations. Original simulation files were not changed.
+
+Over orbits 1-2, mean fractional sink rates are approximately 0.0250, 0.0727,
+0.0842, and 0.2667 per orbit; corresponding grid-mass depletion log-slopes
+are 0.0233, 0.0711, 0.0826, and 0.2623. Larger sinks therefore give faster
+early fractional accretion in this sample. Later evolution is intermittent,
+and integrated instantaneous sink diagnostics can exceed net grid-mass loss
+substantially. This is not a closed mass budget: source sampling, boundary
+exchange, and numerical mass changes remain to be separated. Neither these
+depletion fits nor the Reynolds stress ratio alone establishes spiral alpha
+or an exponential sink-radius law.
+
+Files modified within the preceding minute are deferred. Source sizes and
+mtimes are checked before and after data reads. Candidate histories must
+match integrated early, intermediate, and latest product masses; density
+panels are checked too. These checks detect the observed mixed restore, but
+do not identify historical executables or guarantee files will remain
+unchanged after subsequent syncing. Nine focused diagnostic tests pass.
+
+### Time-radius and angular-momentum budgets (2026-12-01)
+
+`minidisk_time_radius.py` reads the validated restoration manifest, not the
+newest files by filename. The analysis in `output/minidisks_time_radius_20261201/`
+uses 284 snapshots: four sinks, 0-7 binary orbits, 0.1-orbit spacing. Each
+snapshot's total mass and actual sample time are checked against its consistent
+checkpoint history. Original simulation data are not modified.
+
+The primitive fields are bilinearly interpolated onto 120 circles with 1024
+angular samples. Each BH is treated separately in a translating, nonrotating
+frame; the fictitious acceleration is minus the prescribed BH acceleration.
+The phase display alone is referenced to the companion direction. Products:
+
+- `density_flux.png`: radius-time maps of density and inward mass flux.
+- `spiral_structure.png`: Favre stress/pressure, mean per-disk m=2 amplitude,
+  and BH1 arm orientation modulo pi. Phase is masked below amplitude 0.01.
+- `accretion_budget.png`, `budget_terms.png`: measured/inferred accretion and
+  separate transport-gradient, storage, tidal-torque, and sink contributions.
+- `budget_profiles.png`, `budget_radial_bins.png`: early and later interval
+  comparisons, including an integral budget over 0.02a-wide radial bins.
+- `global_angular_momentum.png`: independent barycentric budget using saved
+  Ldisk, Jdot_grav, and Jdot_accrete; boundary AM flux remains unavailable.
+- `radial_sink_*.npz`: both BHs' reduced moments, complex m=2 coefficients,
+  sources, and fluxes. `budget_sink_*.npz` retains inferred rates, masks, and
+  mass/angular-momentum residuals. JSON files record provenance and checks.
+
+For azimuthal averages and rates per binary orbit, define mass and angular
+momentum per unit radius, mu=2*pi*r*<Sigma> and J=2*pi*r*<Sigma*l>, and outward
+fluxes Fm,FJ. The fixed reference l0(r) is the softened host circular-orbit
+specific angular momentum. Subtracting l0 times continuity gives
+
+```
+Mdot_in*l0' = dt(J-l0*mu) + dr(FJ-l0*Fm) - torque - (Sj-l0*Sm)
+```
+
+This includes gravitational/frame torque and the original proportional
+mass/momentum sink. Excess flux relative to l0 is not the same as the plotted
+Favre Reynolds stress. Pressure has zero integrated azimuthal torque on a
+complete circle. Interval averages use endpoint storage, rather than averaging
+noisy finite-difference derivatives. Radial-bin budgets use flux differences
+and integrated sources, and compare l0'-weighted mean accretion.
+
+The synthetic checks pass, but the physical budget does NOT close sufficiently
+to calibrate spiral alpha. Even the 1-2-orbit radial-bin relative RMS residual
+is about 0.65-1.06; it is worse at 3-4 orbits. Including storage improves the
+early window means modestly, not enough to explain the discrepancy. Changing
+radial sampling and time cadence has appreciable effects. Doubling angular
+quadrature to 2048 points at orbits 1 and 3 changes measured flux by less than
+0.3% in all four runs. Reconstructed barycentric gravitational torque agrees
+with the stored field to about 4e-16 relative RMS on strided one-orbit samples.
+Neither check establishes continuum-to-numerical-flux agreement.
+
+The saved 0.1-orbit cadence is longer than local orbital periods in much of
+the inner disk. Numerical Riemann fluxes, accumulated sink/source increments,
+and outer boundary fluxes are not supplied by these products. Thus residuals
+cannot currently be assigned uniquely to physical variability, undersampling,
+primitive reconstruction, boundary exchange, or numerical evolution. The maps
+do show early coherent winding giving way to less steady patterns around
+2-3 orbits, but do not establish the cause. A reliable alpha inference needs
+timestep-accumulated flux/source diagnostics and a resolution/cadence check.
+
+Run the script with `--manifest`, `--output`, and optional `--replot` to reuse
+its reduced arrays. `quadrature_check(manifest, output)` repeats the angular
+sampling test. Fifteen focused tests pass across `test_minidisk_time_radius.py`
+and `test_minidisk_spiral_profiles.py`. The continuum decomposition generalizes
+the time-dependent treatment in
+[Arzamasskiy & Rafikov (2018)](https://arxiv.org/html/1710.01304v2) by retaining
+the companion/frame torque and sink sources.
+
+### Timestep-accumulated Sailfish variant (2026-12-01)
+
+`SailfishBudget/sailfish.cpp` is an isolated copy of the user's current stock
+source, SHA256 `ef7c73cb63d14eac42fd4981a43ab45899e3bfc4fe9a87276863b61913c15fc0`.
+The original Sailfish repositories and executables are not modified. This is
+instrumentation, not a change to hydro, sinks, or boundaries. In particular, it
+does NOT apply the separate diode boundary patch used by the older matched
+GRHD reference. `Visit70.hpp` locally extends the installed configuration
+reflection limit by one field; no shared dependency is edited.
+The unused `State` argument to `post_process` is removed locally so ordinary
+GPU output kernels do not capture the new host-only checkpoint accumulators.
+
+Set `budget_radii=0.05 0.10 0.15 0.20 0.25 0.30` to enable diagnostics, with
+radii in units of separation. The default empty list leaves the diagnostic
+kernels disabled. The first version supports stationary Cartesian grids,
+fixed circular equal-mass binaries, inviscid local-isothermal hydro, and
+`check_type=none`. Unsupported combinations and changing aperture radii on a
+native restart are rejected. At most 32 radii are allowed, increasing and
+strictly inside the box throughout the orbit.
+
+Every actual Euler/RK stage uses the existing cached numerical face fluxes
+from `next_impl`, including boundary faces and pressure traction. Source terms
+use the same stage primitive state and BH sink/gravity functions as evolution.
+RK weights are 1; (1/2,1/2); and (1/6,1/6,2/3). The diagnostic frame/aperture is
+held fixed during one full RK step, then corrected exactly for the new aperture
+membership and moving frame using the final conserved state. This avoids
+mistaking a BH crossing cells for accretion. The diagnostic apertures are
+cell-centre-selected, stair-stepped regions, not interpolated smooth circles.
+
+The small histogram is sharded to reduce GPU atomic contention. There is one
+additional device pass per stage and one measurement pass per completed step;
+only the reduced histogram is read on the host. No full primitive grid is
+copied to the CPU for this diagnostic. GPU performance overhead must still be
+measured on an approved GPU allocation; the previous executable's throughput
+is not a benchmark for this instrumented variant.
+
+Checkpoint `state/budget` stores both disks' radial-shell accumulators, the
+global barycentric budget, the baseline, and current aperture contents. Saved
+timeseries prefix sums give cumulative apertures, with names such as
+`budget_b1_r0_mass`, `budget_b1_r0_flux_mass`, and `budget_global_J_residual`.
+All contributions are time-INTEGRATED changes in physical code units, positive
+for addition to the region, not instantaneous rates. Dividing differences
+between outputs by elapsed physical time gives interval-average rates.
+
+```
+M - M_initial = flux_mass + sink_mass + motion_mass + mass_residual
+J - J_initial = flux_J + grid_J + gravity_J + sink_J
+              + motion_J + frame_J + J_residual
+```
+
+`grid_J` is computed from the difference between cell-centred and face-centred
+lever arms applied to the actual fluxes. It exposes the Cartesian angular-
+momentum transport term; it is NOT chosen to cancel a measured residual.
+`motion_*` accounts for changing aperture membership; `frame_J` accounts for
+changing the origin/velocity used to measure intrinsic BH-centred J. Both are
+zero for the global box. These terms close a discrete numerical budget; they
+do not by themselves identify shock dissipation or prove physical convergence.
+
+Build in a separate directory:
+
+```bash
+bash Examples/GRHDLevelDataBinaryPNKITPDisk/SailfishBudget/build.sh output/sailfish_budget_build_20261201 cpu
+bash Examples/GRHDLevelDataBinaryPNKITPDisk/SailfishBudget/build.sh output/sailfish_budget_build_20261201 gpu
+```
+
+CPU mode builds and runs kernel-level and executable-level tests. GPU mode
+builds H100-targeted executables without launching them; runtime verification
+requires an approved GPU allocation. Native variant checkpoints preserve
+cumulative budgets on restart. To start diagnostics from an older checkpoint:
+
+```bash
+sailfish_budget_cpu --prepare-budget-restart legacy.h5 new_budget.h5 'budget_radii=0.05 0.10 0.15 0.20 0.25 0.30'
+```
+
+The conversion refuses to overwrite a destination or reset an existing budget
+checkpoint. It copies the conserved state unchanged, establishes a new budget
+baseline at the restart time, resets output task/history counters, and selects
+a new output folder beside the converted file. Do not change time-reporting
+units partway through a native timeseries history. No production simulation is
+submitted by the build or conversion commands.
+
+`python SailfishBudget/plot_budget.py checkpoint.h5 --radius 0.20 --body 1 --output plot.png`
+makes one two-panel comparison of measured versus accounted mass and angular
+momentum changes, with normalized residuals printed on the figure. It defaults
+to radius 0.22a used by the tests; choose a radius actually recorded in the run.
+
+CPU validation on 2026-12-01 passed RK1/2/3 with both stock boundary choices,
+including moving apertures, global/aperture closure, and native checkpoint
+round trips. The largest residual scaled by `1 + |M_initial| + |J_initial|`
+was `7.79038e-16`. Diagnostics-on/off hydro states matched bit-for-bit.
+Executable-level tests also passed uninterrupted versus restarted evolution,
+legacy checkpoint conversion, overwrite protection, and unchanged standard
+time series. These are small code-validation tests, not long scientific runs.
+The two-panel example is
+`output/sailfish_budget_build_20261201/conservation_smoke.png`;
+the CPU test log is `output/sailfish_budget_build_20261201/cpu_validation.log`.
+
+The H100-targeted application also compiled successfully with CUDA 12.3;
+`cuobjdump --list-elf` confirms native `sm_90` code. Build output is in
+`output/sailfish_budget_build_20261201/gpu_build.log`, with source/executable
+checksums beside it. GPU runtime correctness and diagnostic overhead have
+NOT been measured: this allocation has no requested GPU, and no new Slurm
+job or production rerun was submitted. A short GPU validation/throughput
+test is needed before the scientific rerun.

@@ -39,6 +39,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--preview-dir", type=Path, required=True)
     parser.add_argument("--fps", type=int, default=12)
+    parser.add_argument("--first-frame", type=int, default=0)
+    parser.add_argument("--last-frame", type=int)
     parser.add_argument("--ffmpeg", type=Path,
                         default=Path("/home/mjhatto/GRChombo/tools/ffmpeg-imageio-v4.2.2"))
     args = parser.parse_args()
@@ -47,6 +49,8 @@ def main():
         parser.error("requires planar minidisk metadata")
     if args.fps <= 0 or args.output.exists():
         parser.error("fps must be positive and output must not already exist")
+    if args.first_frame < 0 or (args.last_frame is not None and args.last_frame < args.first_frame):
+        parser.error("invalid frame range")
     # Latest completed write wins when a requeue repeats frames after a checkpoint.
     selected = {}
     for directory in args.frames_dirs:
@@ -54,7 +58,8 @@ def main():
             index = int(path.name.split("_")[1])
             if index not in selected or path.stat().st_mtime_ns > selected[index].stat().st_mtime_ns:
                 selected[index] = path
-    indices = sorted(selected)
+    indices = sorted(i for i in selected if i >= args.first_frame and
+                     (args.last_frame is None or i <= args.last_frame))
     if len(indices) < 2 or indices != list(range(indices[0], indices[-1]+1)):
         parser.error("need at least two contiguous, complete frames")
     diagnostics = {}
@@ -119,6 +124,9 @@ def main():
             if index in (indices[0], indices[len(indices)//2], indices[-1]):
                 fig.savefig(args.preview_dir/"frame_{:04d}.png".format(index), dpi=120)
             manifest.append({"frame": index, "orbits": time/period, "source": str(path.resolve())})
+            if len(manifest) % 50 == 0 or index == indices[-1]:
+                print("Rendered {}/{} frames; t/P = {:.3f}".format(
+                    len(manifest), len(indices), time/period), flush=True)
     plt.close(fig)
     temporary.rename(args.output)
     args.output.with_suffix(".json").write_text(json.dumps(manifest, indent=2)+"\n")

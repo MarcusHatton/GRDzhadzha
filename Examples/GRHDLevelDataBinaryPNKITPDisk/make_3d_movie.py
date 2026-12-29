@@ -73,6 +73,8 @@ def main():
     parser.add_argument("--sigma-max", type=float, default=10**0.5)
     parser.add_argument("--rho-max", type=float, default=10**0.5)
     parser.add_argument("--cmap", choices=tuple(matplotlib.colormaps), default="magma")
+    parser.add_argument("--title", default="KITP 3D")
+    parser.add_argument("--note", default="")
     parser.add_argument("--fps", type=int, default=12)
     parser.add_argument("--ffmpeg", type=Path,
                         default=Path("/home/mjhatto/GRChombo/tools/ffmpeg-imageio-v4.2.2"))
@@ -98,6 +100,8 @@ def main():
     fig, axes = plt.subplots(1, 2, figsize=(12, 6))
     fig.subplots_adjust(left=0.065, right=0.91, bottom=0.12, top=0.83, wspace=0.36)
     title = fig.suptitle("", fontsize=14)
+    if args.note:
+        fig.text(0.5, 0.025, args.note, ha="center", fontsize=9)
     panels = ((first[1], first[3], args.sigma_max, "Column density", "y/a",
                r"$\log_{10}(\Sigma/\Sigma_0)$"),
               (first[2], first[4], args.rho_max,
@@ -114,7 +118,7 @@ def main():
     writer = FFMpegWriter(fps=args.fps, codec="libx264",
                          extra_args=["-threads", "1", "-crf", "19", "-pix_fmt",
                                      "yuv420p", "-movflags", "+faststart"],
-                         metadata={"title": "KITP 3D density evolution"})
+                         metadata={"title": args.title + " density evolution"})
     previews = {frames[0], frames[len(frames) // 2], frames[-1]}
     previous_time = -np.inf
     with writer.saving(fig, str(temporary), dpi=120):
@@ -127,8 +131,8 @@ def main():
             previous_time = data[0]
             for im, values in zip(images, data[1:3]):
                 im.set_data(np.log10(values))
-            title.set_text("KITP 3D: t/P = {:.2f}\n{} x {} x {} cells; logarithmic density".format(
-                data[0] / args.period, args.n, args.n, args.nz))
+            title.set_text("{}: t/P = {:.2f}\n{} x {} x {} cells; logarithmic density".format(
+                args.title, data[0] / args.period, args.n, args.n, args.nz))
             writer.grab_frame()
             if frame in previews:
                 fig.savefig(str(args.preview_dir / "frame_{:04d}.png".format(frame)), dpi=120)
